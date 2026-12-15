@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-ssr/
+*.local
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# Editor & OS
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Local test media & project files (never commit large footage)
+*.mp4
+*.MP4
+*.mov
+*.MOV
+*.lrf
+*.LRF
+*.lrv
+*.LRV
+*.gpx
+*.GPX
+*.fit
+*.FIT
+tempo-project.json
+.env
+.env.*
+!.env.example

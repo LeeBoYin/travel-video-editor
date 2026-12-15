@@ -1,7 +1,7 @@
 # 旅遊節奏影片剪輯工具 — 產品規格書（PRD）與畫面線框規劃
 
-> **版本**：v1.1（納入真實素材健檢結果、開源套件選型、智慧匯入整理與 Garmin 軌跡整合）  
-> **定位**：專為大量短素材旅遊／登山／騎行記錄設計的純本機桌面 Web PWA——融合「Lightroom 篩片效率 × Keynote 全景故事板 × 音樂小節格線滑動裁切 × GPS/Garmin 路線智慧整理」。
+> **版本**：v1.2（新增旅程感知 AI 配樂導演、本機音訊微調引擎與智慧轉場提示）  
+> **定位**：專為大量短素材旅遊／登山／騎行記錄設計的純本機桌面 Web PWA——融合「Lightroom 篩片效率 × Keynote 全景故事板 × 音樂小節格線滑動裁切 × GPS/Garmin 軌跡整理 × 旅程感知 AI 配樂導演」。
 
 ---
 
@@ -27,7 +27,7 @@
 | **音軌相容性** | 支援 `AAC`（iPhone 雙音軌自動取 `AAC 2ch` 並略過 `apple_apac` 空間音訊）、富士無壓縮 **`pcm_s24le`（24-bit PCM）**，以及無音軌素材自動補靜音 |
 | **畫面比例與旋轉** | 以 16:9 橫向為主；自動讀取容器旋轉矩陣轉正（`±90°` / `-180°`）；偶爾混入的**直向（9:16）片段提供可編輯處理選項**（模糊背景填滿 / 裁切滿版含 Y 軸位移 / 保留黑邊） |
 | **軌跡與定位輔助** | 支援讀取影片內嵌 GPS（iPhone `location.iso6709`）與 **Garmin `.GPX` / `.FIT` 軌跡檔**（並規劃 BYOK **Garmin Connect Personal API** 自動同步） |
-| **背景音樂** | 支援多首本地音檔（MP3 / WAV / M4A / AAC）串接與淡入淡出 |
+| **背景音樂與配樂引擎** | 支援多首本地音檔（MP3 / WAV / M4A / AAC）自動去靜音與重疊接歌、節拍無縫延長、微幅變速不變調（`rubberband-web`），並規劃 **BYOK AI 配樂導演（LLM 對話 ＋ ElevenLabs Music API）**依旅程海拔／心率／天色／天氣生成專屬無版權配樂 |
 | **素材原音** | 預設開啟柔和環境音（**30%**，可於專案設定調整），支援多選／全選批次改音量百分比或一鍵靜音 |
 | **極簡轉場** | 預設硬切（Hard Cut）；內建**淡入（Fade In from Black）**、**淡出至黑（Fade Out to Black）**、**簡單交叉淡化（Cross-Dissolve）** |
 | **最終輸出** | 直接輸出最終版 **4K 60fps 16:9 SDR（Rec.709）MP4**（本機串流寫入硬碟，含 HLG→SDR 色彩映射與多軌混音） |
@@ -161,7 +161,38 @@ flowchart LR
 
 ---
 
-### 3.6 原音批次控制、極簡轉場與 4K 60fps SDR MP4 匯出
+### 3.6 音樂微調引擎、智慧轉場提示與 AI 配樂導演（解決找歌與對長痛點）
+
+#### A. 本機音訊微調與接歌神器（無需 AI、純本機即時運算）
+- **自動去靜音與平滑重疊接歌（Auto Silence Trim & Overlap Crossfade）**：自動裁除多首歌前後無聲留白，歌曲交界提供 2～4 秒平滑重疊淡化，消除多首歌之間的尷尬空白斷層。
+- **節拍對齊「無縫重複小節延長」（Smart Beat-Loop Extend）**：曲長不夠時，於波形圈選 4 或 8 小節伴奏段按 `+ 延長 1 段`，於精準拍點處以等功率交叉淡化無縫複製延長，**完整保留原曲真正的 Ending 收尾**。
+- **微幅變速不變調（±6% Pitch-Preserved Time-Stretch）**：導入開源 **`rubberband-web`**（WASM），解決「只差 5～15 秒剛好 Ending」的痛點；微調速度 ±4%～6% 不變音高、人耳幾乎無感，讓音樂精準壓尾。
+- **跨歌統一 BPM 鎖定（Tempo Match）**：將相近 BPM 的多首配樂（如 `104` 與 `108 BPM`）微微拉齊至同速，讓 10 分鐘長片從頭到尾保持統一節奏秒數，不必中途切換。
+- **本機私人配樂庫（Music Vault）**：可綁定電腦上固定的配樂資料夾，自動解析每首歌的 BPM、長度與高潮點，提供**「⚡ 高潮 3 秒試聽」**與 BPM／長度篩選，免從頭聽慢前奏。
+
+#### B. 基於時間與 Garmin 軌跡的「智慧轉場提示」（Smart Transition Hints）
+- 系統自動分析相鄰兩段留用影片之間的時間斷層與 Garmin 軌跡狀態：
+  - **停留休息／用餐**：相鄰片段間隔 > 30 分鐘且 GPS 位移極小。
+  - **搭車／長距離移動**：相鄰片段間隔內移動速度劇增或地點大跳躍。
+  - **跨日／天色轉換**：從夜晚／黃昏切換至隔日清晨。
+- 於故事板對應接縫處顯示輕量不打擾的建議提示（例如：`💡 間隔 52 分鐘停留，建議加入淡出至黑或切換配樂段落`），使用者可一鍵套用淡出至黑／交叉淡化，或在「先剪片再配樂」流程中直接作為音樂段落切換點。
+
+#### C. 旅程感知 AI 配樂導演（BYOK LLM 對話 ＋ ElevenLabs Music API）
+專為熱愛 **Post-Rock 後搖滾 / Lo-Fi / Ambient** 等純樂器氛圍配樂、不想花時間翻歌找版權的創作者設計：
+1. **自動萃取「旅程情緒劇本」（Journey Telemetry Arc）**：
+   以你排好的故事板時間軸為基準，彙整每個時間段的真實情境特徵（完全不上傳影片）：
+   - **體能與地形**：Garmin `.FIT`/`.GPX` 的**海拔爬升、心率高低、移動速度**。
+   - **天色與光影**：以開源 **`suncalc`** 本機純數學算出每個片段的太陽高度（晨曦 / 正午 / 黃金時刻 / 黃昏 / 夜景）。
+   - **歷史天氣與氣溫（選配）**：以免費免 Key 的 **Open-Meteo Historical Weather API** 依經緯度與時間查詢當時天氣（晴、霧、雨、雪）與氣溫。
+   - **結構節點**：故事板中的轉場點（用餐休息、搭車移動、換日）與總秒數／目標 BPM。
+2. **AI 配樂導演互動對話（BYOK Gemini / OpenAI）**：
+   使用者用自然語言聊風格偏好（如「想要日系後搖滾加一點鋼琴、登頂處堆疊爆發、最後留溫柔餘韻」），AI 結合旅程情緒劇本，產出**帶精準時間碼的分段作曲計畫（Composition Plan）**——標明每段的樂器層次、張力起伏與配合轉場的段落轉換點。
+3. **一鍵生成專屬無版權配樂（BYOK ElevenLabs Music API）**：
+   確認作曲計畫後，以使用者自備的 ElevenLabs API Key（按量計費免月費訂閱、商業版權乾淨）直接生成對應長度與情緒起伏的純樂器配樂，自動下載存進本機素材資料夾並貼齊故事板小節格線；若成片超過單曲上限，AI 依轉場點自動生成 2～3 首同調性、同 BPM 姊妹曲無縫銜接。
+
+---
+
+### 3.7 原音批次控制、極簡轉場與 4K 60fps SDR MP4 匯出
 - **素材原音混音**：預設柔和環境音（**30%**），支援故事板多選／全選批次調整音量百分比或一鍵靜音；原音支援 `AAC`、富士 `pcm_s24le` 與無音軌補靜音。
 - **極簡轉場**：預設硬切；內建**淡入（Fade In from Black）**、**淡出至黑（Fade Out to Black）**、**簡單交叉淡化（Cross-Dissolve，0.3s～1.5s）**。
 - **無縫踩點預覽**：雙通道預載（Double Buffering）＋ 優先讀取原生 `.LRF/.LRV` 代理檔（無原生代理者背景產生 720p 代理），確保預覽切格準時不卡頓。
@@ -416,8 +447,9 @@ flowchart LR
 | :--- | :--- | :--- |
 | **框架與 PWA** | React + TypeScript + Vite + `vite-plugin-pwa` | 桌面大螢幕 SPA 與離線安裝 PWA |
 | **影音處理核心** | **`mediabunny`**（零相依 TypeScript，基於 WebCodecs） | `.MP4`/`.MOV` 讀寫解封裝、H.264/HEVC/AAC/**PCM** 處理、讀取標籤與旋轉、硬體編解碼與串流寫入本機 MP4 |
-| **波形與節拍** | **`wavesurfer.js`** + **`web-audio-beat-detector`** | 音樂波形互動介面、BPM 與強拍起始點偵測 |
-| **軌跡解析** | **`@garmin/fitsdk`**（或 `fit-file-parser`）+ 原生 DOMParser（GPX XML） | 純瀏覽器解析 Garmin `.FIT` 與 `.GPX` 軌跡 |
+| **波形、節拍與變速** | **`wavesurfer.js`** + **`web-audio-beat-detector`** + **`rubberband-web`** | 音樂波形互動、BPM 強拍偵測、WASM 專業級變速不變調 |
+| **軌跡、天色與氣象** | **`@garmin/fitsdk`** + GPX XML parser + **`suncalc`** + Open-Meteo API | 解析 `.FIT`/`.GPX`、純本機計算日出日落天色、選配查詢歷史天氣氣溫 |
+| **動效與圖示** | **`motion`**（原 Framer Motion）+ **`lucide-react`** | 150–240ms 俐落物理彈簧與 FLIP 流體重排、1.5px 極簡線條圖示（規格見 `docs/DESIGN_SYSTEM.md`） |
 | **大規模清單與拖曳** | **`@tanstack/react-virtual`** + **`@dnd-kit`** | 2,000+ 支素材 60fps 虛擬捲動＋2D 故事板拖曳 |
 | **狀態與本機儲存** | **`zustand` + `zundo`** + **`idb-keyval`** | 狀態管理、完整 Undo/Redo、IndexedDB 儲存資料夾 Handle |
 | **樣式系統** | Tailwind CSS | 快速迭代介面細節 |
@@ -443,19 +475,22 @@ flowchart LR
    - 極速海選室（虛擬捲動、三態鍵盤快篩、Hover-Skim、原生 `.LRF/.LRV` 加速）
    - 2D 音樂小節格線故事板（多首音樂章節、Beat Grid / 固定秒數 / Auto-Fit、`0.5x`～`3x` 跨格伸縮與例外解鎖、備用池）
    - 滑動視窗裁切抽屜（長片段縮放、直向 3 種畫面選項、配樂上下文預覽）
-   - 批次原音音量（預設 30%）、音樂淡入淡出、極簡三轉場、無縫預覽與 4K60 SDR MP4 匯出
-3. **Phase 2 — Garmin 直連、路線連動與 PWA 打磨**
+   - 批次原音音量（預設 30%）、多首音樂自動去靜音重疊接歌、節拍無縫循環延長、極簡三轉場（含時間／軌跡斷點轉場提示）、無縫預覽與 4K60 SDR MP4 匯出
+3. **Phase 2 — 旅程感知 AI 配樂導演、Garmin 直連與 PWA 打磨**
+   - **旅程感知 AI 配樂導演**：整合 `suncalc` 天色、Open-Meteo 歷史天氣、Garmin 海拔／心率／速度與轉場點 → BYOK LLM 配樂對話 → **BYOK ElevenLabs Music API** 生成專屬無版權後搖／Lo-Fi 配樂
+   - **進階音訊引擎**：導入 `rubberband-web`（微幅變速不變調 ±6% 精準壓尾、跨歌統一 BPM 鎖定）＋ 本機私人配樂庫（高潮 3 秒試聽）
    - BYOK **Garmin Connect Personal API** 自動拉取活動與 `.FIT` 軌跡
    - 海選室／故事板「**2D 路線小地圖 × 海拔剖面連動篩片**」
-   - 完整離線 PWA 打包（方便朋友安裝）、快捷鍵自訂、D-Log LUT 支援
+   - 完整離線 PWA 打包（方便朋友安裝）、3 套主題切換（Obsidian / Nordic / Optical Glass）、快捷鍵自訂、D-Log LUT 支援
 4. **Phase 3 — BYOK AI 視覺進階增強**
    - 相似鏡頭自動分群、AI 結合畫面關鍵幀與 Garmin 海拔／停頓點推薦最佳 5 秒區間、場景關鍵字搜尋、章節開頭極簡路線／里程資訊卡。
 
 ---
 
-## 9. 已確認規格決策紀錄（v1.1）
+## 9. 已確認規格決策紀錄（v1.2）
 
-- **開源優先**：以 `mediabunny`、`wavesurfer.js`、`web-audio-beat-detector`、`@tanstack/react-virtual`、`@dnd-kit`、`@garmin/fitsdk` 等成熟開源套件為核心，大幅降低底層開發成本。
+- **開源優先**：以 `mediabunny`、`wavesurfer.js`、`web-audio-beat-detector`、`rubberband-web`、`@tanstack/react-virtual`、`@dnd-kit`、`@garmin/fitsdk`、`suncalc`、`motion` 等成熟開源套件為核心，大幅降低底層開發成本。
 - **格式與代理**：同時支援 `.MP4`/`.MOV`，自動配對 DJI `.LRF` 與 Insta360 `.LRV` 作為預覽代理；支援 `AAC`（略過 `apple_apac`）、`pcm_s24le` 與無音軌；直向片段提供 3 種可編輯處理選項。
-- **智慧整理與 Garmin 整合**：結合「連續日期斷層 ＋ 跨機 GPS 時間錨定 ＋ Garmin GPX/FIT 軌跡 ＋ 智慧匯入問答精靈（BYOK AI / 本機雙軌）」，支援單一大資料夾切分多個獨立剪輯主題。
-- **色彩與成片**：預設 30% 柔和環境音、保留簡單交叉淡化、統一輸出 **4K 60fps SDR（Rec.709）MP4**。
+- **智慧整理與 Garmin 整合**：結合「連續日期斷層 ＋ 跨機 GPS 時間錨定 ＋ Garmin GPX/FIT 軌跡 ＋ 智慧匯入問答精靈（BYOK AI / 本機雙軌）」，支援單一大資料夾切分多個獨立剪輯主題，並依時間／軌跡斷層提供智慧轉場提示。
+- **音樂與 AI 配樂導演**：內建自動去靜音重疊接歌、節拍無縫延長、微幅變速不變調（±6%）、跨歌同速與高潮快聽私人曲庫；並以 **「旅程情緒劇本（海拔/心率/速度/天色/天氣/轉場點）→ AI 對話 → BYOK ElevenLabs Music API」** 徹底解決找歌與版權痛點。
+- **視覺、動效與成片**：採三主題語意化 CSS Token（Obsidian / Nordic / Optical Glass）與 150–240ms 時間知覺動效（見 `docs/DESIGN_SYSTEM.md`）；預設 30% 柔和環境音、極簡三轉場、統一輸出 **4K 60fps SDR（Rec.709）MP4**。

@@ -1,7 +1,7 @@
 # 旅遊節奏影片剪輯工具 — 產品規格書（PRD）與畫面線框規劃
 
-> **版本**：v1.2（新增旅程感知 AI 配樂導演、本機音訊微調引擎與智慧轉場提示）  
-> **定位**：專為大量短素材旅遊／登山／騎行記錄設計的純本機桌面 Web PWA——融合「Lightroom 篩片效率 × Keynote 全景故事板 × 音樂小節格線滑動裁切 × GPS/Garmin 軌跡整理 × 旅程感知 AI 配樂導演」。
+> **版本**：v1.3（統整「統一旅遊脈絡層 Trip Context Layer」——以 3 種標準本機檔案格式涵蓋戶外與城市旅行脈絡）  
+> **定位**：專為大量短素材旅遊／登山／騎行記錄設計的純本機桌面 Web PWA——融合「Lightroom 篩片效率 × Keynote 全景故事板 × 音樂小節格線滑動裁切 × 統一旅遊脈絡整理 × 旅程感知 AI 配樂導演」。
 
 ---
 
@@ -26,7 +26,7 @@
 | **原生代理配對** | 自動辨識並配對 DJI **`.LRF`** 與 Insta360 **`.LRV`** 720p 檔（不重複匯入，並直接作為零成本預覽代理） |
 | **音軌相容性** | 支援 `AAC`（iPhone 雙音軌自動取 `AAC 2ch` 並略過 `apple_apac` 空間音訊）、富士無壓縮 **`pcm_s24le`（24-bit PCM）**，以及無音軌素材自動補靜音 |
 | **畫面比例與旋轉** | 以 16:9 橫向為主；自動讀取容器旋轉矩陣轉正（`±90°` / `-180°`）；偶爾混入的**直向（9:16）片段提供可編輯處理選項**（模糊背景填滿 / 裁切滿版含 Y 軸位移 / 保留黑邊） |
-| **軌跡與定位輔助** | 支援讀取影片內嵌 GPS（iPhone `location.iso6709`）與 **Garmin `.GPX` / `.FIT` 軌跡檔**（並規劃 BYOK **Garmin Connect Personal API** 自動同步） |
+| **統一旅遊脈絡層（Trip Context Layer）** | 以 3 種零雲端標準本機檔案統一匯入旅遊脈絡：① **Garmin `.GPX`/`.FIT`**（戶外軌跡／海拔／心率／速度，另規劃 BYOK Personal API）、② **Google Maps 時間軸 `Timeline.json`**（城市停留景點與交通方式，Phase 3）、③ **標準行事曆 `.ics`**（Flighty 航班／住宿／交通預約，Phase 3）；同時讀取影片內嵌 GPS（iPhone `location.iso6709`） |
 | **背景音樂與配樂引擎** | 支援多首本地音檔（MP3 / WAV / M4A / AAC）自動去靜音與重疊接歌、節拍無縫延長、微幅變速不變調（`rubberband-web`），並規劃 **BYOK AI 配樂導演（LLM 對話 ＋ ElevenLabs Music API）**依旅程海拔／心率／天色／天氣生成專屬無版權配樂 |
 | **素材原音** | 預設開啟柔和環境音（**30%**，可於專案設定調整），支援多選／全選批次改音量百分比或一鍵靜音 |
 | **極簡轉場** | 預設硬切（Hard Cut）；內建**淡入（Fade In from Black）**、**淡出至黑（Fade Out to Black）**、**簡單交叉淡化（Cross-Dissolve）** |
@@ -105,6 +105,12 @@ flowchart LR
     - 自動把經緯度轉成**真實地名與路線名稱**（例如「旭岳」「島波海道」）。
     - 只針對真正模糊的項目提出 **2～4 個選項式問題**（例如：「10/04–05 與 10/07–10 隔了一天且移動 120km，要拆成兩個獨立主題嗎？」「`Camera02` 富士檔案似乎比 iPhone 偏移 9 小時，要自動校正嗎？」「偵測到 14 支直向影片，預設要套用模糊背景還是黑邊？」）。
   - **純本機模式（免 API Key）**：離線直接呈現結構化確認清單，同樣可快速勾選切分主題、套用時差與直向預設。
+
+#### D. 統一旅遊脈絡層擴充（Trip Context Layer — Phase 3）
+為了讓「城市旅行」與「戶外登山騎行」享有同樣清晰的脈絡，同時避免把工具變成需要串接十幾個帳號的燒腦怪物，底層統一抽象為單一「時間事件（`TripEvent`）＋ 軌跡點（`TrackPoint`）」模型，僅透過 **3 種最通用的純本機匯出檔案**即可涵蓋完整旅程：
+1. **Garmin `.GPX` / `.FIT`**（Phase 1 內建；Phase 2 支援 BYOK Personal API）：戶外高精度軌跡、海拔、心率、速度與運動活動名稱。
+2. **Google Maps 時間軸 `Timeline.json`**（Phase 3）：手機本機匯出的停留地點（餐廳、景點、商店）與交通移動段落（步行／電車／開車），補齊 Garmin 未覆蓋的城市行程。
+3. **標準行事曆 `.ics`**（Phase 3，以開源 `ical.js` 解析）：一份格式通吃 **Flighty 航班起降、住宿 Check-in/out、新幹線／租車預訂、TripIt／Google Calendar 行程**——自動辨識「出發開場／歸途片尾」與「換城市大轉場」，並讓 AI 配樂導演更準確掌握整趟旅行的情緒節奏。
 
 ---
 
@@ -448,7 +454,7 @@ flowchart LR
 | **框架與 PWA** | React + TypeScript + Vite + `vite-plugin-pwa` | 桌面大螢幕 SPA 與離線安裝 PWA |
 | **影音處理核心** | **`mediabunny`**（零相依 TypeScript，基於 WebCodecs） | `.MP4`/`.MOV` 讀寫解封裝、H.264/HEVC/AAC/**PCM** 處理、讀取標籤與旋轉、硬體編解碼與串流寫入本機 MP4 |
 | **波形、節拍與變速** | **`wavesurfer.js`** + **`web-audio-beat-detector`** + **`rubberband-web`** | 音樂波形互動、BPM 強拍偵測、WASM 專業級變速不變調 |
-| **軌跡、天色與氣象** | **`@garmin/fitsdk`** + GPX XML parser + **`suncalc`** + Open-Meteo API | 解析 `.FIT`/`.GPX`、純本機計算日出日落天色、選配查詢歷史天氣氣溫 |
+| **軌跡、脈絡、天色與氣象** | **`@garmin/fitsdk`** + GPX parser + **`suncalc`** + **`ical.js`**（Phase 3）+ Open-Meteo API | 解析 `.FIT`/`.GPX`、Google Maps `Timeline.json` 與航班住宿 `.ics`、本機計算天色、選配查詢歷史天氣 |
 | **動效與圖示** | **`motion`**（原 Framer Motion）+ **`lucide-react`** | 150–240ms 俐落物理彈簧與 FLIP 流體重排、1.5px 極簡線條圖示（規格見 `docs/DESIGN_SYSTEM.md`） |
 | **大規模清單與拖曳** | **`@tanstack/react-virtual`** + **`@dnd-kit`** | 2,000+ 支素材 60fps 虛擬捲動＋2D 故事板拖曳 |
 | **狀態與本機儲存** | **`zustand` + `zundo`** + **`idb-keyval`** | 狀態管理、完整 Undo/Redo、IndexedDB 儲存資料夾 Handle |
@@ -482,15 +488,16 @@ flowchart LR
    - BYOK **Garmin Connect Personal API** 自動拉取活動與 `.FIT` 軌跡
    - 海選室／故事板「**2D 路線小地圖 × 海拔剖面連動篩片**」
    - 完整離線 PWA 打包（方便朋友安裝）、3 套主題切換（Obsidian / Nordic / Optical Glass）、快捷鍵自訂、D-Log LUT 支援
-4. **Phase 3 — BYOK AI 視覺進階增強**
-   - 相似鏡頭自動分群、AI 結合畫面關鍵幀與 Garmin 海拔／停頓點推薦最佳 5 秒區間、場景關鍵字搜尋、章節開頭極簡路線／里程資訊卡。
+4. **Phase 3 — 完整旅遊脈絡層與 BYOK AI 視覺進階增強**
+   - **統一旅遊脈絡層擴充**：支援匯入本機 **Google Maps 時間軸 `Timeline.json`** 與 **行事曆 `.ics`（Flighty 航班／住宿／交通）**，串連城市行程、自然開場／片尾與換城市轉場提示。
+   - **BYOK AI 視覺輔助**：相似鏡頭自動分群、AI 結合畫面關鍵幀與海拔／停頓點推薦最佳 5 秒區間、場景關鍵字搜尋、章節開頭極簡地名／路線／航班資訊卡。
 
 ---
 
-## 9. 已確認規格決策紀錄（v1.2）
+## 9. 已確認規格決策紀錄（v1.3）
 
-- **開源優先**：以 `mediabunny`、`wavesurfer.js`、`web-audio-beat-detector`、`rubberband-web`、`@tanstack/react-virtual`、`@dnd-kit`、`@garmin/fitsdk`、`suncalc`、`motion` 等成熟開源套件為核心，大幅降低底層開發成本。
+- **開源優先**：以 `mediabunny`、`wavesurfer.js`、`web-audio-beat-detector`、`rubberband-web`、`@tanstack/react-virtual`、`@dnd-kit`、`@garmin/fitsdk`、`suncalc`、`ical.js`、`motion` 等成熟開源套件為核心，大幅降低底層開發成本。
 - **格式與代理**：同時支援 `.MP4`/`.MOV`，自動配對 DJI `.LRF` 與 Insta360 `.LRV` 作為預覽代理；支援 `AAC`（略過 `apple_apac`）、`pcm_s24le` 與無音軌；直向片段提供 3 種可編輯處理選項。
-- **智慧整理與 Garmin 整合**：結合「連續日期斷層 ＋ 跨機 GPS 時間錨定 ＋ Garmin GPX/FIT 軌跡 ＋ 智慧匯入問答精靈（BYOK AI / 本機雙軌）」，支援單一大資料夾切分多個獨立剪輯主題，並依時間／軌跡斷層提供智慧轉場提示。
+- **統一旅遊脈絡與智慧整理**：以單一「旅遊脈絡層」收斂 3 種標準本機檔案（Garmin `.GPX`/`.FIT`、Google Maps `Timeline.json`、Flighty／住宿 `.ics`），搭配連續日期斷層、跨機 GPS 時間錨定與智慧匯入問答精靈（BYOK AI / 本機雙軌），避免繁瑣帳號串接、付出最小匯入成本換取最大整理價值。
 - **音樂與 AI 配樂導演**：內建自動去靜音重疊接歌、節拍無縫延長、微幅變速不變調（±6%）、跨歌同速與高潮快聽私人曲庫；並以 **「旅程情緒劇本（海拔/心率/速度/天色/天氣/轉場點）→ AI 對話 → BYOK ElevenLabs Music API」** 徹底解決找歌與版權痛點。
 - **視覺、動效與成片**：採三主題語意化 CSS Token（Obsidian / Nordic / Optical Glass）與 150–240ms 時間知覺動效（見 `docs/DESIGN_SYSTEM.md`）；預設 30% 柔和環境音、極簡三轉場、統一輸出 **4K 60fps SDR（Rec.709）MP4**。

@@ -1,36 +1,60 @@
 # Travel Video Editor
 
-專為**大量短素材旅遊／登山／騎行記錄**打造的純本機桌面 Web PWA 剪輯工具——融合「Lightroom 的海選效率 × Keynote 的 2D 全景故事板 × 音樂小節格線滑動裁切 × GPS / Garmin 軌跡智慧整理」。
+**把躺在硬碟裡的幾百支旅遊短片，輕鬆變成一部有節奏、有專屬配樂的 4K 紀念影片。**
 
-> 詳細規格、線框圖與技術設計請見 [docs/PRD.md](./docs/PRD.md)（v1.2），視覺主題與動效規範請見 [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)（v1.0）。
+這是一個專為**旅遊、登山、單車與徒步記錄**打造的**純本機桌面 Web PWA**——結合**旅遊脈絡自動整理（日期／GPS／Garmin）**、**2D 音樂小節故事板**、**輕量 BYOK AI 輔助**，以及**依真實旅程起伏與轉場生成的專屬配樂引擎**，一次解決旅遊剪輯從「整理素材」到「找歌踩點」的全部痛點。
 
----
-
-## 核心特色
-
-- **100% 純本機、零雲端空間**：透過瀏覽器 `File System Access API` 直接掛載電腦上的原始 4K 素材資料夾（不複製大檔），專案檔（`tempo-project.json`）存於素材資料夾內，縮圖與快取存於瀏覽器本機 OPFS。
-- **智慧匯入整理與 Garmin 軌跡整合**：
-  - 自動配對並隱藏相機原生 720p 代理檔（DJI `.LRF`、Insta360 `.LRV`），直接作為零成本預覽代理。
-  - 依**連續拍攝日期 ＋ 跨相機 GPS 時間錨定 ＋ Garmin `.GPX` / `.FIT` 軌跡**自動切分多個旅行主題，並偵測相機時差。
-  - 支援 **Smart Import 問答整理精靈**（離線本機模式 ＋ BYOK AI 雙軌，完全不上傳影片）。
-- **極速海選室（支援 2,000+ 支素材）**：虛擬捲動、真實拍攝時間排序、單手鍵盤三態快篩（`P` 留用 / `M` 備用 / `X` 排除）、滑鼠 Hover-Skim 即時掃描。
-- **2D 音樂小節格線故事板**：
-  - 取代超長橫向時間軸，在大螢幕一次看清全片結構與音樂剩餘空位。
-  - 支援多首背景音樂章節，每個章節可選 **BPM 節拍切格** 或 **固定秒數 / Auto-Fit**。
-  - 彈性格數系統：支援 `0.5x` 半格並排、`1x` 標準格、`1.5x / 2x / 3x` 跨多格伸縮，以及 `🔓 例外自由秒數`。
-- **滑動視窗裁切（Fixed-Window Slip Trim）**：鎖定節拍長度左右平移取景框，支援長片段縮放、直向（9:16）畫面處理選項（模糊背景／裁切滿版／保留黑邊）與帶配樂上下文試看。
-- **旅程感知 AI 配樂導演 & 智慧轉場提示**：結合 Garmin 海拔／心率／速度、太陽天色（`suncalc`）、歷史天氣氣溫與用餐／搭車斷層，自動建議轉場點，並透過 AI 對話 ＋ BYOK ElevenLabs Music API 生成專屬無版權後搖／Lo-Fi 配樂（同時內建本機去靜音接歌、節拍無縫延長與 `rubberband-web` 微幅變速不變調）。
-- **本機 4K 60fps MP4 硬體加速匯出**：同時相容 `.MP4` / `.MOV`（iPhone、DJI、Insta360、富士 `pcm_s24le`），統一色彩映射輸出為 **4K 60fps 16:9 SDR（Rec.709）MP4**。
+> 完整產品規格與畫面線框：[docs/PRD.md](./docs/PRD.md)（v1.3）｜視覺主題與動效規範：[docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)（v1.0）
 
 ---
 
-## 預計技術棧
+## 為什麼需要這個工具？
+
+傳統剪輯軟體（iMovie、Premiere）為多軌敘事電影設計，面對「一次旅行 300～2,000 支 10～30 秒短素材、只想做成有節奏的動態回憶影片」時處處卡手：
+
+| 旅遊剪輯最痛的 4 件事 | Travel Video Editor 的解法 |
+| :--- | :--- |
+| **1. 海量多機素材難整理**（iPhone / DJI / Insta360 / 富士混在一起、還有上千個代理檔與時差） | **旅遊脈絡智慧整理**：自動配對隱藏 `.LRF/.LRV` 代理檔、依連續日期＋GPS＋**Garmin 活動軌跡**自動切分行程主題、校正相機時差，並以輕量 AI 問答釐清模糊分組 |
+| **2. 幾百支片挑到眼花、時間軸拉不完** | **極速海選 ＋ 2D 全景故事板**：單手鍵盤快篩＋滑鼠滑過即預覽；用大螢幕 2D 網格取代超長橫向時間軸，一次看清全片全貌 |
+| **3. 換歌改節奏、逐段重拉頭尾超崩潰** | **音樂小節格線 ＋ 滑動視窗裁切**：依 BPM 自動切格，影片拖入自動踩點（支援 `0.5x` 半格、`2x` 跨格、例外解鎖）；鎖定長度左右平移 2 秒挑好最精華的 5 秒 |
+| **4. 找配樂、搞版權、永遠差 5 秒 Ending** | **旅程感知 AI 配樂導演 ＋ 本機音訊微調**：結合海拔／心率／速度／天色／歷史天氣與用餐搭車轉場點，透過 AI 對話分段生成專屬無版權後搖／Lo-Fi；也支援本機無縫延長與微幅變速不變調 |
+
+---
+
+## 四大核心產品特色
+
+### 1. 旅遊脈絡驅動的自動分類整理（零手動搬檔）
+- **多機與原生代理自動辨識**：支援 `.MP4` 與 `.MOV`（含 iPhone Dolby Vision、DJI 10-bit HLG、Insta360、富士 24-bit PCM），自動將 DJI `.LRF` 與 Insta360 `.LRV` 配對為免費 720p 秒開預覽代理，不重複匯入。
+- **時間軸 × GPS × Garmin 戶外活動整合**：依連續拍攝日期、跨相機 GPS 時間錨定與 **Garmin `.GPX`/`.FIT` 軌跡**（未來支援 BYOK Garmin Connect Personal API），自動將單一大資料夾切出多個獨立剪輯主題，並為無 GPS 相機補齊拍攝地點與海拔。
+- **智慧匯入問答精靈（Smart Import Wizard）**：本機秒讀檔頭產出精簡摘要，透過離線表單或 **BYOK AI 對話**（不傳任何影片）快速確認主題切分、相機時差校正與直向（9:16）預設處理。
+- **可擴充「統一旅遊脈絡層」（規劃中）**：同一套時間軸介面未來可再匯入 **Google Maps 時間軸（JSON）** 與 **航班／住宿／交通行事曆（`.ics`，如 Flighty、TripIt）**，讓城市旅行與戶外活動一樣脈絡清晰。
+
+### 2. 2D 音樂小節故事板與滑動視窗裁切
+- **極速海選室**：虛擬捲動流暢駕馭 2,000+ 支 4K 素材，支援單手三態快篩（`P` 留用 / `M` 備用 / `X` 排除）與 Hover-Skim 即時掃描。
+- **2D 音樂小節格線**：支援多首背景音樂章節，每個章節可選 **BPM 節拍切格** 或 **固定秒數 / Auto-Fit**；底層以 `0.5x` 半格為單位，支援並排半格、跨多格伸縮（`1.5x / 2x / 3x`）與 `🔓 例外自由秒數`。
+- **固定長度滑動取景框（Slip Trim）**：在膠捲條上鎖定節拍寬度左右平移選段，支援超長片段縮放、直向 9:16 畫面選項（模糊背景／裁切滿版／黑邊），並可直接「搭配此處背景音樂」試看。
+
+### 3. 旅程感知 AI 配樂導演 & 智慧轉場提示
+- **自動讀懂旅程斷層**：從拍攝時間間隔與軌跡狀態辨識「用餐停留、搭車移動、跨日」，在故事板接縫自動提示插入極簡轉場（淡出至黑／交叉淡化），並同步作為配樂換段節點。
+- **旅程情緒劇本 → AI 專屬作曲（BYOK）**：彙整故事板每段對應的 **Garmin 海拔／心率／速度**、本機計算的 **太陽天色（`suncalc`）**、**歷史天氣與氣溫（Open-Meteo）** 與轉場點，先透過 AI 對話共創分段作曲計畫，再以 **ElevenLabs Music API**（按量計費、無版權煩惱）生成長度與情緒起伏完全貼合旅程的純樂器後搖／Lo-Fi 原聲帶。
+- **本機音訊微調工具**：自備 MP3 也好用——自動去頭尾靜音平滑重疊接歌、節拍對齊無縫延長小節、微幅變速不變調（±6% 精準壓尾）、跨歌統一 BPM 鎖定，以及高潮 3 秒試聽的本機配樂庫。
+
+### 4. 100% 純本機 PWA、極致視覺與 4K 60fps 輸出
+- **零雲端儲存**：透過 `File System Access API` 直接掛載電腦原始素材資料夾不複製大檔；專案檔（`tempo-project.json`）存於素材資料夾方便隨硬碟備份，快取存於瀏覽器 OPFS。
+- **三套低飽和專業暗色主題**：內建 `Obsidian Studio`、`Nordic Slate`、`Optical Glass` 一鍵切換，搭配 150–240ms 符合時間知覺的流暢動效。
+- **硬體加速直出 4K60 MP4**：統一色彩映射處理混合 SDR / HDR（HLG / Dolby Vision），支援批次原音環境音（預設 30%）與多軌混音，串流寫入本機 **4K 60fps 16:9 SDR（Rec.709）MP4**。
+
+---
+
+## 預計開源技術棧
+
+站在成熟開源套件的肩膀上，最小化底層重造輪子成本：
 
 - **框架與 PWA**：React + TypeScript + Vite + `vite-plugin-pwa` + Tailwind CSS
-- **影音核心**：[`mediabunny`](https://github.com/Vanilagy/mediabunny)（基於 WebCodecs API）
-- **音訊波形與節拍**：`wavesurfer.js` + `web-audio-beat-detector`
-- **軌跡解析**：`@garmin/fitsdk` + GPX XML parser
-- **大清單與互動**：`@tanstack/react-virtual` + `@dnd-kit` + `zustand` + `zundo` + `idb-keyval`
+- **影音核心**：[`mediabunny`](https://github.com/Vanilagy/mediabunny)（基於 Chrome WebCodecs 硬體加速，支援 `.MP4`/`.MOV`/HEVC/AAC/PCM 與串流輸出）
+- **波形、節拍與變速**：`wavesurfer.js` + `web-audio-beat-detector` + `rubberband-web`
+- **旅遊脈絡解析**：`@garmin/fitsdk` + GPX parser + `suncalc` + `ical.js`（規劃）+ Open-Meteo API
+- **流暢介面與動效**：`motion`（原 Framer Motion）+ `lucide-react` + `@tanstack/react-virtual` + `@dnd-kit` + `zustand` + `zundo` + `idb-keyval`
 
 > 目標執行環境：**Chrome on macOS**（桌面大螢幕）
 
@@ -38,8 +62,8 @@
 
 ## 開發路線圖（Roadmap）
 
-- [x] 產品規格書（PRD v1.2）、設計系統（v1.0）與真實多機素材格式健檢
-- [ ] **Phase 0**：Vite + `mediabunny` 技術驗證原型（驗證四機 4K60 解碼、HLG→SDR 色彩映射、AAC/PCM 混音與 4K60 MP4 串流匯出）
-- [ ] **Phase 1**：MVP 核心可用版（資料夾掛載、智慧匯入整理、海選室、2D 音樂小節故事板、滑動裁切、無縫循環延長與轉場提示、本機 4K60 匯出）
-- [ ] **Phase 2**：旅程感知 AI 配樂導演（Garmin/天色/天氣 → AI 對話 → BYOK ElevenLabs Music）、`rubberband-web` 微幅變速、本機配樂庫、Garmin Connect API、路線連動篩片、三主題 PWA 打包
-- [ ] **Phase 3**：BYOK AI 視覺輔助（相似鏡頭分群、精華 5 秒推薦、場景搜尋、極簡路線圖卡）
+- [x] **規劃定案**：產品規格書（PRD v1.3）、設計系統（v1.0）與 8,000+ 檔真實多機素材格式健檢
+- [ ] **Phase 0（技術驗證）**：Vite + `mediabunny` 原型，實測四機 4K60 解碼、HLG→SDR 色彩映射、AAC/PCM 混音與 4K60 MP4 串流匯出
+- [ ] **Phase 1（MVP 核心可用）**：資料夾掛載、智慧匯入整理（含本機 GPX/FIT）、海選室、2D 音樂小節故事板、滑動裁切、無縫循環延長與轉場提示、本機 4K60 匯出
+- [ ] **Phase 2（配樂導演與完整體驗）**：旅程感知 AI 配樂導演（Garmin/天色/天氣 → AI 對話 → BYOK ElevenLabs Music）、`rubberband-web` 微幅變速、本機配樂庫、Garmin Connect API、路線連動篩片、三主題 PWA 打包
+- [ ] **Phase 3（完整旅遊脈絡與 AI 視覺）**：統一旅遊脈絡擴充（Google Maps 時間軸 JSON ＋ Flighty／住宿 `.ics`）、BYOK AI 視覺選段與相似鏡頭分群、極簡章節地名／路線資訊卡

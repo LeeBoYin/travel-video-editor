@@ -4,7 +4,7 @@
 
 這是一個專為**旅遊、登山、單車與徒步記錄**打造的**純本機桌面 Web PWA**——結合**旅遊脈絡自動整理（日期／GPS／Garmin）**、**2D 音樂小節故事板**、**輕量 BYOK AI 輔助**，以及**依真實旅程起伏與轉場生成的專屬配樂引擎**，一次解決旅遊剪輯從「整理素材」到「找歌踩點」的全部痛點。
 
-> 完整產品規格與畫面線框：[docs/PRD.md](./docs/PRD.md)（v1.3）｜視覺主題與動效規範：[docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)（v1.0）
+> 完整產品規格與畫面線框：[docs/PRD.md](./docs/PRD.md)（v1.6）｜視覺主題與動效規範：[docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)（v1.0）
 
 ---
 
@@ -24,25 +24,26 @@
 ## 四大核心產品特色
 
 ### 1. 旅遊脈絡驅動的自動分類整理（零手動搬檔）
-- **多機與原生代理自動辨識**：支援 `.MP4` 與 `.MOV`（含 iPhone Dolby Vision、DJI 10-bit HLG、Insta360、富士 24-bit PCM），自動將 DJI `.LRF` 與 Insta360 `.LRV` 配對為免費 720p 秒開預覽代理，不重複匯入。
+- **多機與原生代理自動辨識（含靜態照片）**：支援 `.MP4` 與 `.MOV`（含 iPhone Dolby Vision、DJI 10-bit HLG、Insta360、富士 24-bit PCM），自動將 DJI `.LRF` 與 Insta360 `.LRV` 配對為免費 720p 秒開預覽代理；同步整合靜態照片（`.JPG/.PNG/.WEBP`，Phase 2 支援 `.HEIC`）EXIF 時間軸與 GPS，補齊「登頂只拍照片沒錄影」的遺憾。
 - **時間軸 × GPS × Garmin 戶外活動整合**：依連續拍攝日期、跨相機 GPS 時間錨定與 **Garmin `.GPX`/`.FIT` 軌跡**（未來支援 BYOK Garmin Connect Personal API），自動將單一大資料夾切出多個獨立剪輯主題，並為無 GPS 相機補齊拍攝地點與海拔。
 - **智慧匯入問答精靈（Smart Import Wizard）**：本機秒讀檔頭產出精簡摘要，透過離線表單或 **BYOK AI 對話**（不傳任何影片）快速確認主題切分、相機時差校正與直向（9:16）預設處理。
 - **可擴充「統一旅遊脈絡層」（規劃中）**：同一套時間軸介面未來可再匯入 **Google Maps 時間軸（JSON）** 與 **航班／住宿／交通行事曆（`.ics`，如 Flighty、TripIt）**，讓城市旅行與戶外活動一樣脈絡清晰。
 
 ### 2. 2D 音樂小節故事板與滑動視窗裁切
-- **極速海選室**：虛擬捲動流暢駕馭 2,000+ 支 4K 素材，支援單手三態快篩（`P` 留用 / `M` 備用 / `X` 排除）與 Hover-Skim 即時掃描。
-- **2D 音樂小節格線**：支援多首背景音樂章節，每個章節可選 **BPM 節拍切格** 或 **固定秒數 / Auto-Fit**；底層以 `0.5x` 半格為單位，支援並排半格、跨多格伸縮（`1.5x / 2x / 3x`）與 `🔓 例外自由秒數`。
-- **固定長度滑動取景框（Slip Trim）**：在膠捲條上鎖定節拍寬度左右平移選段，支援超長片段縮放、直向 9:16 畫面選項（模糊背景／裁切滿版／黑邊），並可直接「搭配此處背景音樂」試看。
+- **極速海選室與現場脈絡記憶**：虛擬捲動流暢駕馭 2,000+ 支 4K 素材，以**現場脈絡切片**（`Day 2 · 16:42 · 第 58km · 海拔 420m · 黃金時刻`）取代冰冷檔名；支援單手三態快篩（`P` / `M` / `X`）、`N` 隨手寫一句**記憶微註記**與 Hover-Skim 即時掃描。
+- **2D 音樂小節格線、節奏呼吸與原音特寫**：支援多首背景音樂章節（BPM 切格／固定秒數／Auto-Fit）、`0.5x`～`3x` 伸縮與例外解鎖、**節奏密度迷你條**，以及單卡一鍵**「🌬️ 原音呼吸／配樂自動淡入淡出」**（遇海浪、街頭藝人或人聲時優雅壓低配樂、下格平滑淡回）。
+- **固定長度滑動取景框（Slip Trim）與多風格照片卡片**：鎖定節拍寬度左右平移選段，支援長片縮放、直向 9:16 選項、**前後鏡接縫上下文試看（±1.5s）**；靜態照片支援三種風格（**Ken Burns 微幅縮放**、**黑底畫廊完整定格**、**文青白邊相紙框**）與**極簡 Caption**（可帶入日期／海拔／記憶微註記）。
 
 ### 3. 旅程感知 AI 配樂導演 & 智慧轉場提示
 - **自動讀懂旅程斷層**：從拍攝時間間隔與軌跡狀態辨識「用餐停留、搭車移動、跨日」，在故事板接縫自動提示插入極簡轉場（淡出至黑／交叉淡化），並同步作為配樂換段節點。
-- **旅程情緒劇本 → AI 專屬作曲（BYOK）**：彙整故事板每段對應的 **Garmin 海拔／心率／速度**、本機計算的 **太陽天色（`suncalc`）**、**歷史天氣與氣溫（Open-Meteo）** 與轉場點，先透過 AI 對話共創分段作曲計畫，再以 **ElevenLabs Music API**（按量計費、無版權煩惱）生成長度與情緒起伏完全貼合旅程的純樂器後搖／Lo-Fi 原聲帶。
+- **兩階段旅程感知 AI 配樂導演（BYOK · 隱形協作）**：先生成 30–45 秒風格樣曲開啟**「♾️ 草稿無限循環節拍」**邊聽邊堆疊影片，解決未知片長前沒音樂感的痛點；排片定長後在幕後自動彙整 **Garmin 海拔／心率／速度**、**太陽天色（`suncalc`）**、**歷史天氣（Open-Meteo）**、使用者隨手留下的**記憶微註記**與原音留白／轉場點，透過 AI 對話＋**ElevenLabs Music API** 一鍵升級為貼合完整片長與起伏的專屬配樂，並鎖定同 BPM 達成**零跑位無縫抽換**（全程絕不上傳影片、不做 AI 視覺代剪）。
 - **本機音訊微調工具**：自備 MP3 也好用——自動去頭尾靜音平滑重疊接歌、節拍對齊無縫延長小節、微幅變速不變調（±6% 精準壓尾）、跨歌統一 BPM 鎖定，以及高潮 3 秒試聽的本機配樂庫。
 
-### 4. 100% 純本機 PWA、極致視覺與 4K 60fps 輸出
+### 4. 100% 純本機 PWA、4K60 直出與專業剪輯軟體逃生口
 - **零雲端儲存**：透過 `File System Access API` 直接掛載電腦原始素材資料夾不複製大檔；專案檔（`tempo-project.json`）存於素材資料夾方便隨硬碟備份，快取存於瀏覽器 OPFS。
 - **三套低飽和專業暗色主題**：內建 `Obsidian Studio`、`Nordic Slate`、`Optical Glass` 一鍵切換，搭配 150–240ms 符合時間知覺的流暢動效。
-- **硬體加速直出 4K60 MP4**：統一色彩映射處理混合 SDR / HDR（HLG / Dolby Vision），支援批次原音環境音（預設 30%）與多軌混音，串流寫入本機 **4K 60fps 16:9 SDR（Rec.709）MP4**。
+- **硬體加速直出 4K60 MP4 ＋ 多機色調一致**：預覽與匯出共用 WebGL2 Shader 色彩管線處理混合 SDR / HDR（HLG / Dolby Vision），Phase 2 補齊「依機型批次 Look ＋ 單片曝光/色溫/色調微調 ＋ `.cube` LUT」與鄰鏡 A/B 對色，支援批次原音環境音（預設 30%）並串流寫入本機 **4K 60fps 16:9 SDR（Rec.709）MP4**。
+- **專業剪輯逃生口（FCPXML / OTIO 匯出）**：支援一鍵匯出 **`.fcpxml`（Phase 1）** 與 **`.otio`（Phase 2）** 標準時間軸，想做 D-Log 進階調色、上字卡或精細混音時不會被鎖死在瀏覽器，直接成為 **DaVinci Resolve / Final Cut Pro 的最強旅遊粗剪與踩點前端**。
 
 ---
 
@@ -51,9 +52,9 @@
 站在成熟開源套件的肩膀上，最小化底層重造輪子成本：
 
 - **框架與 PWA**：React + TypeScript + Vite + `vite-plugin-pwa` + Tailwind CSS
-- **影音核心**：[`mediabunny`](https://github.com/Vanilagy/mediabunny)（基於 Chrome WebCodecs 硬體加速，支援 `.MP4`/`.MOV`/HEVC/AAC/PCM 與串流輸出）
+- **影音與色彩核心**：[`mediabunny`](https://github.com/Vanilagy/mediabunny)（基於 Chrome WebCodecs 硬體加速，支援 `.MP4`/`.MOV`/HEVC/AAC/PCM 與串流輸出）＋ 統一 WebGL2 Shader 管線 ＋ `exifr`（照片 EXIF）
 - **波形、節拍與變速**：`wavesurfer.js` + `web-audio-beat-detector` + `rubberband-web`
-- **旅遊脈絡解析**：`@garmin/fitsdk` + GPX parser + `suncalc` + `ical.js`（規劃）+ Open-Meteo API
+- **旅遊脈絡與時間軸交換**：`@garmin/fitsdk` + GPX parser + `suncalc` + `ical.js`（規劃）+ Open-Meteo API + 輕量 FCPXML / OTIO Serializer
 - **流暢介面與動效**：`motion`（原 Framer Motion）+ `lucide-react` + `@tanstack/react-virtual` + `@dnd-kit` + `zustand` + `zundo` + `idb-keyval`
 
 > 目標執行環境：**Chrome on macOS**（桌面大螢幕）
@@ -62,8 +63,8 @@
 
 ## 開發路線圖（Roadmap）
 
-- [x] **規劃定案**：產品規格書（PRD v1.3）、設計系統（v1.0）與 8,000+ 檔真實多機素材格式健檢
-- [ ] **Phase 0（技術驗證）**：Vite + `mediabunny` 原型，實測四機 4K60 解碼、HLG→SDR 色彩映射、AAC/PCM 混音與 4K60 MP4 串流匯出
-- [ ] **Phase 1（MVP 核心可用）**：資料夾掛載、智慧匯入整理（含本機 GPX/FIT）、海選室、2D 音樂小節故事板、滑動裁切、無縫循環延長與轉場提示、本機 4K60 匯出
-- [ ] **Phase 2（配樂導演與完整體驗）**：旅程感知 AI 配樂導演（Garmin/天色/天氣 → AI 對話 → BYOK ElevenLabs Music）、`rubberband-web` 微幅變速、本機配樂庫、Garmin Connect API、路線連動篩片、三主題 PWA 打包
-- [ ] **Phase 3（完整旅遊脈絡與 AI 視覺）**：統一旅遊脈絡擴充（Google Maps 時間軸 JSON ＋ Flighty／住宿 `.ics`）、BYOK AI 視覺選段與相似鏡頭分群、極簡章節地名／路線資訊卡
+- [x] **規劃定案**：產品規格書（PRD v1.6）、設計系統（v1.0）與 8,000+ 檔真實多機素材格式健檢
+- [ ] **Phase 0（技術驗證）**：Vite + `mediabunny` + 統一 WebGL2 Shader 原型，實測四機 4K60 解碼、HLG→SDR 色彩映射、AAC/PCM 混音、4K60 MP4 串流匯出與 `.fcpxml` 匯入 Resolve / FCP
+- [ ] **Phase 1（MVP 核心可用）**：資料夾掛載、智慧匯入整理（含本機 GPX/FIT 與靜態照片 EXIF）、海選室（現場脈絡命名、`N` 記憶微註記、照片防干擾開關）、2D 音樂小節故事板（節奏密度條、**一鍵原音呼吸／配樂自動淡入淡出**）、滑動裁切（含**前後鏡接縫試看 ±1.5s**）、**三種靜態照片風格（Ken Burns／黑底畫廊／文青白邊＋Caption）**、無縫循環延長（含無限草稿循環模式）與轉場提示、**4K60 MP4 直出 ＋ FCPXML 時間軸逃生口**
+- [ ] **Phase 2（多機調色、兩階段 AI 配樂與完整體驗）**：兩層多機調色（機型批次 Look ＋ 單片曝光/色溫/Tint 微調 ＋ `.cube` LUT ＋ 鄰鏡 A/B 對照）、iPhone `.HEIC` 解碼與照片焦點／EXIF 與微註記自動 Caption、OTIO 匯出與音軌自動 Bake、節奏呼吸模板、**兩階段 AI 配樂導演（30–45s 草稿循環 → 結合記憶微註記與 Garmin 鎖定 BPM 零跑位升級正式配樂）**、`rubberband-web` 微幅變速、本機配樂庫、Garmin Connect API、路線連動篩片、三主題 PWA 打包
+- [ ] **Phase 3（完整旅遊脈絡與極簡旅程資訊卡）**：統一旅遊脈絡擴充（Google Maps 時間軸 JSON ＋ Flighty／住宿 `.ics`）、極簡章節地名／路線／航班資訊卡（堅持「人為導演 × 隱形 AI 協作」，不做 AI 視覺讀畫面或代剪）

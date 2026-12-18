@@ -159,6 +159,7 @@
 | **正文字體** | `Inter`, `-apple-system`, `BlinkMacSystemFont`, `"PingFang TC"`, sans-serif |
 | **數據與時間碼字體** | `"SF Mono"`, `"JetBrains Mono"`, monospace ＋ 強制啟用 `font-variant-numeric: tabular-nums`（確保秒數 `04.49s`、BPM `107.0`、海拔 `2,291m` 跳動時寬度完全對齊不抖動） |
 | **Icon 規範** | 統一採用 **`lucide-react`**，線寬 `1.5px`，尺寸 `16px`（工具列 / 卡片微按鈕）與 `18px`（主導覽） |
+| **4px 品質熱力條（Quality Ribbon）** | 緊貼裁切抽屜膠捲條正下方，高 `4px`、圓角 `2px`；沿用三主題低飽和語意色：`--status-keep`（霧松綠：穩定清晰好段）、`--border-subtle`（中性灰：一般段）、`--status-reject`（靜謐灰紅：晃動／失焦／過曝段），滑鼠懸停顯示精簡文字標籤 |
 
 ---
 

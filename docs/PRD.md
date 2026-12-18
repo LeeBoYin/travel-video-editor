@@ -1,7 +1,7 @@
 # 旅遊節奏影片剪輯工具 — 產品規格書（PRD）與畫面線框規劃
 
-> **版本**：v1.8（新增「來源長片多處框選取段＋輕微節拍磁吸＋已取用虛線標記」、確立「專案級 CV 啟動與各階段處理／AI 介入時機藍圖」及 Phase 1 三里程碑切分）  
-> **定位**：專為大量短素材旅遊／登山／騎行記錄設計的純本機桌面 Web PWA——融合「Lightroom 篩片效率 × 本機 CV 品質輔助 × Keynote 全景故事板 × 音樂小節格線滑動裁切 × 統一旅遊脈絡整理 × 兩階段旅程感知 AI 配樂導演」，既可 4K60 一鍵直出，也能透過 FCPXML / OTIO 無痛銜接 DaVinci Resolve 與 Final Cut Pro。
+> **版本**：v1.9（擴充「跨品牌穿戴裝置統一支援」——涵蓋 Apple Watch / Android 手錶 / Garmin / 運動手環與 Strava 跨品牌樞紐，並納入「相機 IMU 遙測數據融合」支援 GoPro / Insta360 / DJI 陀螺儀與加速度計）  
+> **定位**：專為大量短素材旅遊／登山／騎行記錄設計的純本機桌面 Web PWA——融合「Lightroom 篩片效率 × 本機 CV＋IMU 品質輔助 × Keynote 全景故事板 × 音樂小節格線滑動裁切 × 統一旅遊脈絡整理 × 兩階段旅程感知 AI 配樂導演」，既可 4K60 一鍵直出，也能透過 FCPXML / OTIO 無痛銜接 DaVinci Resolve 與 Final Cut Pro。
 
 ---
 
@@ -26,13 +26,13 @@
 | **原生代理配對** | 自動辨識並配對 DJI **`.LRF`** 與 Insta360 **`.LRV`** 720p 檔（不重複匯入，並直接作為零成本預覽代理） |
 | **音軌相容性** | 支援 `AAC`（iPhone 雙音軌自動取 `AAC 2ch` 並略過 `apple_apac` 空間音訊）、富士無壓縮 **`pcm_s24le`（24-bit PCM）**，以及無音軌素材自動補靜音 |
 | **畫面比例與旋轉** | 以 16:9 橫向為主；自動讀取容器旋轉矩陣轉正（`±90°` / `-180°`）；偶爾混入的**直向（9:16）片段提供可編輯處理選項**（模糊背景填滿 / 裁切滿版含 Y 軸位移 / 保留黑邊） |
-| **統一旅遊脈絡層（Trip Context Layer）** | 以 3 種零雲端標準本機檔案統一匯入旅遊脈絡：① **Garmin `.GPX`/`.FIT`**（戶外軌跡／海拔／心率／速度，另規劃 BYOK Personal API）、② **Google Maps 時間軸 `Timeline.json`**（城市停留景點與交通方式，Phase 3）、③ **標準行事曆 `.ics`**（Flighty 航班／住宿／交通預約，Phase 3）；同時讀取影片內嵌 GPS（iPhone `location.iso6709`） |
+| **統一旅遊脈絡層（Trip Context Layer）** | 以 3 類零雲端標準本機檔案統一匯入旅遊脈絡：① **跨品牌戶外活動軌跡 `.FIT` / `.GPX` / `.TCX`**（涵蓋 Garmin、Apple Watch、Android Wear OS、COROS、運動手環；Phase 2 支援 **Strava API 跨品牌萬用同步** ＋ Garmin Personal API）、② **Google Maps 時間軸 `Timeline.json`**（城市停留景點與交通方式，Phase 3）、③ **標準行事曆 `.ics`**（Flighty 航班／住宿／交通預約，Phase 3）；同時讀取影片內嵌 GPS（iPhone `location.iso6709`、GoPro GPMF GPS） |
 | **背景音樂與配樂引擎** | 支援多首本地音檔（MP3 / WAV / M4A / AAC）自動去靜音與重疊接歌、節拍無縫延長、微幅變速不變調（`rubberband-web`）；規劃 **兩階段 BYOK AI 配樂導演（LLM ＋ ElevenLabs Music API）**：可先生成 30–45 秒**草稿循環節拍配樂**邊聽邊排片，排完定長後一鍵**鎖定同 BPM 升級為依旅程海拔／心率／天色／天氣量身打造的正式全曲** |
 | **素材原音與音樂退讓** | 預設開啟柔和環境音（**30%**，可批次調整或一鍵靜音）；單張故事板卡片支援**一鍵「原音呼吸／配樂自動淡入淡出」（Audio Breath）**，播放海浪、街頭藝人或旅伴笑聲時優雅壓低或暫歇背景音樂、下格再平滑淡回 |
 | **極簡轉場** | 預設硬切（Hard Cut）；內建**淡入（Fade In from Black）**、**淡出至黑（Fade Out to Black）**、**簡單交叉淡化（Cross-Dissolve）** |
 | **色彩一致性與調色** | Phase 0 即確立**預覽與匯出共用 WebGL2 Shader 管線**（統一執行 HLG / Dolby Vision → Rec.709 SDR 映射）；Phase 2 提供**「依機型／來源批次 Look ＋ 單片微調」**（曝光、對比、色溫、色調 Tint、飽和度）與 `.cube` LUT 載入，解決多機混剪白平衡與反差跳動 |
 | **最終輸出與專業逃生口** | ① **本機直出**：串流寫入 **4K 60fps 16:9 SDR（Rec.709）MP4**（含色彩映射與多軌混音）<br>② **專業剪輯軟體逃生口**：匯出 **FCPXML（`.fcpxml`，Phase 1）** 與 **OpenTimelineIO（`.otio`，Phase 2）** 時間軸，無痛接軌 **DaVinci Resolve / Final Cut Pro** 做 D-Log 進階調色、字卡與精細混音 |
-| **本機 CV 品質輔助（零 API 費）** | 背景抽幀時以純本機經典電腦視覺演算法評估**清晰度、運鏡平穩度 vs. 劇烈晃動、畫面變化、曝光異常與原音能量**（Phase 2 選配本機 `OpenCV.js` 地平線歪斜與 `@mediapipe/tasks-vision` 人臉微笑），提供**4px 品質熱力條**、**智慧預設起點**、**頭尾雙畫面滑動預覽**與海選室 **pHash 相似連拍摺疊**；只標註輔助、絕不代剪或自動刪片 |
+| **本機 CV＋IMU 品質輔助（零 API 費）** | 進入獨立專案後，以純本機經典電腦視覺演算法評估**清晰度、運鏡平穩度 vs. 劇烈晃動、畫面變化、曝光異常與原音能量**；針對支援 **IMU 遙測（三軸陀螺儀＋三軸加速度計）** 的運動相機（GoPro GPMF / Insta360 / DJI，Phase 2 融合），進一步直接以硬體感測器精準判讀物理晃動、平滑運鏡、真實重力歪斜與動作速度強度（無 IMU 機型自動無縫退回純視覺光流）；提供 **4px 品質熱力條**、**智慧預設起點**、**頭尾雙畫面滑動預覽**與海選室 **pHash 相似連拍摺疊**；只標註輔助、絕不代剪或自動刪片 |
 | **AI 邊界與隱形協作原則** | 採 **BYOK（使用者自備 API Key）**，核心剪輯與本機整理完全離線可用；**絕不做雲端 AI 視覺讀畫面或代剪**，把選片與敘事品味 100% 留給人，採**「隱形協作（Invisible AI）」**——使用者邊挑片邊寫的私人記憶微註記與客觀軌跡資料，在幕後靜靜協助 AI 配樂導演理解情緒，零打擾、零影片上傳 |
 
 ---
@@ -98,15 +98,18 @@ flowchart LR
      - 相鄰兩天地點大幅跳躍（如 > 80–100 km，代表換城市／換區域）→ 標記「建議切為獨立主題」。
      - 連續多天每日移動 20–80 km 且隔天起點銜接前一天終點 → 辨識為「**連續線型旅行路線**（多日騎行／縱走）」，建議合併為同一大主題。
 
-#### B. Garmin GPX / FIT 軌跡與 Garmin Connect 串聯
-- **Level 1 — 本機 GPX / FIT 直接匯入（MVP 內建）**：
-  - 將 Garmin `.gpx` 或 `.fit` 檔案（支援大量檔案一次放入資料夾或拖入）直接於瀏覽器本機解析（使用開源 `@garmin/fitsdk` / GPX parser）。
-  - 取得每秒精準的 **經緯度、海拔高度、移動速度、活動類型（Cycling / Hiking 等）與活動起訖時間**。
-  - 每一段影片自動關聯至對應的 Garmin 活動（直接成為天然的主題分組依據！），並標註該支影片拍攝當下的**海拔與位置**。
-- **Level 2 — Garmin Connect Personal API 自動拉取（Phase 2，BYOK）**：
-  - 使用者可於 Garmin Connect 網頁版（`Account Settings → Personal API Key`）產生個人金鑰並填入本工具設定頁。
-  - 匯入影片時，工具自動依影片日期區間（如 `2026-10-04 ~ 2026-11-01`）向 `personal.connectapi.garmin.com` 拉取該期間所有活動清單與 `.FIT` 軌跡，並直接快取進本機專案資料夾，省去手動逐筆下載 GPX 的麻煩。
-  - *(技術透明說明：因瀏覽器直連 Garmin API 會受限於 CORS 政策，此自動拉取功能透過極輕量本機轉發代理或無狀態 CORS Worker 轉發請求，不儲存任何金鑰與活動資料。)*
+#### B. 跨品牌運動手錶／手環軌跡整合（Garmin / Apple Watch / Android Wear OS / 運動手環）
+不綁死單一品牌，讓不同裝置的旅伴都能以最低門檻享受軌跡整理與配樂起伏輔助：
+- **Level 1 — 統一標準活動檔本機直接匯入（Phase 1 內建，涵蓋幾乎所有穿戴裝置）**：
+  - 統一支援三種業界標準格式一次拖入或資料夾自動掃描，全部於瀏覽器本機解析：
+    - **`.FIT`**（`@garmin/fitsdk`）：Garmin、COROS、Wahoo、Suunto 或 Apple Watch 搭配 HealthFit 匯出——資訊最完整（GPS、海拔、心率、速度、踏頻、溫度）。
+    - **`.GPX`**（XML parser）：全平台通用標準（Apple Health `workout-routes/*.gpx`、登山 App 如健行筆記／Hikingbook／Komoot、各牌運動手錶皆可匯出）。
+    - **`.TCX`**（XML parser）：許多 Android 手錶、Fitbit、舊款運動手環匯出之標準含心率軌跡格式。
+  - 每一段影片自動關聯至對應的戶外活動，補齊經緯度、海拔高度、心率與移動速度。
+- **Level 2 — 雙樞紐 API 自動同步（Phase 2，BYOK，不維護十幾家封閉串接）**：
+  - **跨品牌萬用樞紐：Strava API（v3）**：Garmin、Apple Watch（透過 Apple Health）、Wear OS（Galaxy Watch / Pixel Watch）、COROS、Suunto、Wahoo、Amazfit、小米運動健康皆內建免費自動同步至 Strava。使用者連結自己的 Strava 帳號即可依影片日期區間自動拉取所有品牌的活動與 GPS／海拔／心率／速度串流。
+  - **直連樞紐：Garmin Connect Personal API**：給未使用 Strava 的 Garmin 用戶，填入於 Garmin Connect 產生的 Personal API Key 即可依日期區間自動拉取 `.FIT` 軌跡至本機專案資料夾。
+  - *(技術透明說明：因瀏覽器直連第三方健身 API 受限於 CORS／OAuth 安全策略，Phase 2 搭配極輕量本機轉發代理或零儲存無狀態 Worker 轉發，嚴守零雲端儲存原則。)*
 - **剪輯輔助加值應用（Phase 2 / 3）**：
   - **路線小地圖 × 海拔剖面連動篩片**：在海選室與故事板顯示該主題的 2D 路線與海拔曲線，影片化為路線上的光點——清楚看見哪些爬坡、登頂、下坡路段已挑片、哪一段空缺，確保影片敘事結構完整。
   - 未來可延伸「依登頂高點／長時間停頓點（通常為景點休息或美食）推薦精華素材」及「章節開頭極簡路線／里程／海拔資訊卡」。
@@ -201,9 +204,13 @@ flowchart LR
     2. **順暢運鏡 vs. 劇烈晃動**：區塊光流位移 $(dx, dy)$ 之**二階加速度（Jerk）與方向一致性**——高分標記平滑運鏡，精準避開走路狂抖與剛開錄／收尾前 1.5 秒舉放相機的頭尾廢片。
     3. **畫面變化度與重複連拍**：相鄰幀差分 ＋ HSV 色彩直方圖變化 ＋ pHash（避開冗長靜止發呆段，並驅動海選室相似連拍摺疊）。
     4. **曝光異常**：亮度直方圖端點比例（秒抓過曝爆白、進隧道或手遮鏡頭死黑）。
-  - **免費音訊與超輕量本機選配加權**：
+  - **免費音訊、相機 IMU 遙測融合與超輕量本機選配加權**：
     - **原片音訊亮點**（Web Audio RMS 包絡，零成本）：畫面穩定同時有笑聲、歡呼或海浪聲時適度加權。
-    - **地平線歪斜偵測**（Phase 2 選配，獨立 Worker 動態載入 `OpenCV.js` 霍夫直線，僅對高信心度建築／海平面傾斜提示）。
+    - **相機 IMU 遙測融合（GoPro / Insta360 / DJI，Phase 2 核心強化）**：
+      - 直接解析影片內嵌的三軸陀螺儀（Gyroscope）與三軸加速度計（Accelerometer）物理感測數據（GoPro 採開源 `gpmf-extract`＋`gopro-telemetry`；Insta360 `mebx` 與 DJI `djmd` 採 Gyroflow 開源 `telemetry-parser` WASM）。
+      - **三大降維打擊優勢**：① **毫秒級零解碼讀晃動**：不受水波反光、風吹樹葉或夜拍雜訊誤騙，物理精準區分「高頻手震／舉放機」與「穩定平滑運鏡」；② **全場景真實歪斜偵測**：直接用重力向量（Gravity Vector）算出相機 Roll 傾角，就算在森林、雪地或俯拍食物等沒有地平線的畫面也能抓出拿歪；③ **動作強度與 G 力輸入配樂**：偵測高速下坡、跳躍、急轉彎的動態張力，同步加權熱力條並回饋給 AI 配樂導演作為情緒張力參考（GoPro 亦可直接讀出內嵌高頻 GPS）。
+      - **無縫降級設計**：對不含 IMU 的機型（如 iPhone、富士、一般手機），自動退回核心純視覺光流 Jerk 引擎，在 UI 上呈現完全一致的 4px 品質熱力條。
+    - **地平線歪斜視覺輔助**（Phase 2 選配，無 IMU 機型可由獨立 Worker 動態載入 `OpenCV.js` 霍夫直線針對高信心度建築／海平面提示）。
     - **人臉與微笑瞬間加權**（Phase 2 選配，本機 WebGL 動態載入 `@mediapipe/tasks-vision`，零費用偵測看鏡頭與微笑時刻）。
 - **鎖定長度滑動取景框 ＋ 4px 品質熱力條 ＋ 頭尾雙畫面預覽（影片素材）**：
   - **智慧預設起點（Smart Default In-Point）**：影片放入故事板格子時，取景框不再傻停在常晃動的 `00:00`，而是自動預設停在品質分數最高的那段節拍區間（例如 `00:04.2 → 00:08.7`），使用者雙擊隨時可自由左右滑動微調。
@@ -589,8 +596,8 @@ flowchart LR
 | **照片與 EXIF 解析** | **`exifr`** ＋ **`libheif-js` / `heic-to`**（Phase 2 按需 WASM） | 極速讀取照片拍攝時間與 GPS EXIF；Phase 2 補齊 Chrome 原生缺席的 iPhone `.HEIC` 解碼 |
 | **時間軸交換匯出** | **自建輕量 Serializer（FCPXML v1.10/1.11 ＋ OTIO JSON）** | 零相依將故事板轉譯為對齊影格的有理數時間碼 `.fcpxml` 與 `.otio`，無痛接軌 DaVinci Resolve / Final Cut Pro |
 | **波形、節拍與變速** | **`wavesurfer.js`** + **`web-audio-beat-detector`** + **`rubberband-web`** | 音樂波形互動、BPM 強拍偵測、WASM 專業級變速不變調 |
-| **軌跡、脈絡、天色與氣象** | **`@garmin/fitsdk`** + GPX parser + **`suncalc`** + **`ical.js`**（Phase 3）+ Open-Meteo API | 解析 `.FIT`/`.GPX`、Google Maps `Timeline.json` 與航班住宿 `.ics`、本機計算天色、選配查詢歷史天氣 |
-| **本機品質視覺分析** | 純 TS 零相依 CV 核心（Laplacian / 光流 Jerk / 亮度 / pHash）＋ Phase 2 選配 `OpenCV.js`、`@mediapipe/tasks-vision` | 零 API 費本機 4px 品質熱力條、智慧預設起點、相似連拍摺疊；Phase 2 選配高信心度地平線歪斜與人臉微笑加權 |
+| **軌跡、脈絡、天色與氣象** | **`@garmin/fitsdk`** + GPX/TCX XML parser + **`suncalc`** + **`ical.js`**（Phase 3）+ Open-Meteo API | 解析全品牌手錶 `.FIT`/`.GPX`/`.TCX`、Google Maps `Timeline.json` 與航班住宿 `.ics`、本機計算天色、選配查詢歷史天氣 |
+| **本機品質與 IMU 遙測** | 純 TS 零相依 CV 核心（Laplacian / 光流 Jerk / 亮度 / pHash）＋ Phase 2 **`gpmf-extract` / `gopro-telemetry` / `telemetry-parser` (WASM)**、選配 `OpenCV.js`、`@mediapipe/tasks-vision` | 零 API 費本機 4px 品質熱力條、智慧預設起點、相似連拍摺疊；Phase 2 融合 GoPro/Insta360/DJI 硬體 IMU 陀螺儀與加速度計、人臉微笑加權 |
 | **動效與圖示** | **`motion`**（原 Framer Motion）+ **`lucide-react`** | 150–240ms 俐落物理彈簧與 FLIP 流體重排、1.5px 極簡線條圖示（規格見 `docs/DESIGN_SYSTEM.md`） |
 | **大規模清單與拖曳** | **`@tanstack/react-virtual`** + **`@dnd-kit`** | 2,000+ 支素材 60fps 虛擬捲動＋2D 故事板拖曳 |
 | **狀態與本機儲存** | **`zustand` + `zundo`** + **`idb-keyval`** | 狀態管理、完整 Undo/Redo、IndexedDB 儲存資料夾 Handle |
@@ -616,7 +623,7 @@ flowchart LR
 2. **Phase 1 — MVP 核心可用版（切分為 3 個可獨立實測之里程碑）**
    - **Milestone 1A — 整理、專案級 CV 與海選可用**：
      - 專案總覽＋單資料夾多主題＋`tempo-project.json`（v3，含 `mediaType` 與調色欄位預留）混合儲存
-     - 本機自動分類演算法（僅讀檔頭：連續日期＋GPS/本機 GPX/FIT 軌跡＋靜態照片 `.JPG/.PNG/.WEBP` EXIF＋相機時差校正）＋智慧匯入整理精靈（含 BYOK AI 問答與純本機雙軌）
+     - 本機自動分類演算法（僅讀檔頭：連續日期＋GPS/跨品牌標準活動檔 `.FIT`/`.GPX`/`.TCX`＋靜態照片 `.JPG/.PNG/.WEBP` EXIF＋相機時差校正）＋智慧匯入整理精靈（含 BYOK AI 問答與純本機雙軌）
      - **進入單一獨立專案後啟動完整本機 CV 分析**（4 指標核心引擎＋原音能量＋pHash，多 Worker 並行與 OPFS 快取）
      - 極速海選室（虛擬捲動、三態鍵盤快篩、Hover-Skim、原生 `.LRF/.LRV` 加速、完整 CV 品質條與低調 NG 提示、本機 pHash 相似連拍摺疊、現場脈絡命名、`N` 記憶微註記、照片預設隱藏開關、**`R` 來源長片多處框選取段＋輕微節拍磁吸＋已取用虛線標記**）
    - **Milestone 1B — 2D 音樂小節故事板與滑動裁切可用**：
@@ -626,8 +633,9 @@ flowchart LR
    - **Milestone 1C — 無縫預覽與雙軌成片輸出**：
      - 雙通道預載無縫全片試看
      - 本機 **4K60 SDR MP4 串流直出** ＋ **FCPXML（`.fcpxml`）時間軸逃生口**（含白邊／Caption 照片卡片自動烘焙 4K PNG 與原音呼吸音量關鍵幀，無痛接軌 DaVinci Resolve / Final Cut Pro）
-3. **Phase 2 — 多機色調一致、兩階段 AI 配樂導演、進階本機 CV 與完整體驗**
-   - **進階本機 CV 選配（免 API 費）**：本機 WebGL 動態載入 **`@mediapipe/tasks-vision`**（人臉與微笑瞬間加權）與獨立 Worker 載入 **`OpenCV.js`**（高信心度地平線歪斜提示）
+3. **Phase 2 — 多機色調一致、兩階段 AI 配樂導演、IMU 融合、跨品牌穿戴同步與完整體驗**
+   - **相機 IMU 遙測與進階本機 CV（免 API 費）**：融合 GoPro（`gpmf-extract`/`gopro-telemetry`）與 Insta360 / DJI（`telemetry-parser` WASM）之三軸陀螺儀與加速度計物理數據，強化晃動／平穩運鏡、全場景重力歪斜與動作張力判讀（無 IMU 機型自動退回視覺光流）；另提供本機 WebGL **`@mediapipe/tasks-vision`**（人臉微笑加權）與 **`OpenCV.js`** 選配
+   - **跨品牌穿戴裝置 API 自動同步**：BYOK **Strava API（跨 Apple Watch / Android Wear OS / Garmin / COROS / 手環萬用樞紐）** ＋ **Garmin Connect Personal API** 自動拉取活動軌跡與生理串流
    - **多機色調一致性引擎**：機型／來源批次 Look ＋ 單片 5 參數微調（曝光、對比、色溫、色調 Tint、飽和度）＋ `.cube` 3D LUT（含 D-Log / F-Log 還原）＋ 鄰鏡並排 A/B 對照
    - **進階靜態照片與時間軸交換**：iPhone **`.HEIC`** 按需 WASM 解碼、照片 Ken Burns 自訂構圖焦點與 EXIF/Garmin／記憶微註記一鍵帶入 Caption；補齊 **OpenTimelineIO（`.otio`）** 匯出與變速／延長音軌自動 Bake `.wav`
    - **節奏呼吸模板與音樂段落連動**：選取連續多格一鍵套用總小節守恆的節奏組合（加速推高潮／快切接大景／平緩舒展），並與音樂能量波形／AI 配樂導演段落標記（`Intro / Build / Peak / Outro`）連動提示
@@ -635,7 +643,6 @@ flowchart LR
      - 階段一：未知片長前先以 BYOK ElevenLabs 生成 30–45 秒低成本風格樣曲，於故事板無限循環提供真實節奏感。
      - 階段二：排片定長後整合 `suncalc` 天色、Open-Meteo 歷史天氣、Garmin 海拔／心率／速度、**使用者自然留下的私人記憶微註記**與原音呼吸／轉場點 → BYOK LLM 分段作曲計畫 → ElevenLabs 生成貼合全片長度的正式無版權配樂，並由 `rubberband-web` 自動鎖齊原 BPM 達成**零跑位無縫抽換**。
    - **進階音訊引擎**：導入 `rubberband-web`（微幅變速不變調 ±6% 精準壓尾、跨歌統一 BPM 鎖定）＋ 本機私人配樂庫（高潮 3 秒試聽）
-   - BYOK **Garmin Connect Personal API** 自動拉取活動與 `.FIT` 軌跡
    - 海選室／故事板「**2D 路線小地圖 × 海拔剖面連動篩片**」
    - 完整離線 PWA 打包（方便朋友安裝）、3 套主題切換（Obsidian / Nordic / Optical Glass）、快捷鍵自訂
 4. **Phase 3 — 完整旅遊脈絡層與極簡旅程資訊卡**
@@ -644,9 +651,10 @@ flowchart LR
 
 ---
 
-## 9. 已確認規格決策紀錄（v1.8）
+## 9. 已確認規格決策紀錄（v1.9）
 
-- **核心哲學「人為導演 × 專案級本機 CV 副駕駛 × 隱形 AI 協作」**：消滅機械整理與對拍苦工、保留人類策展與回味旅行的樂趣；**明確不做雲端 AI 視覺看影片畫面或自動代剪**，並以使用者情境劃清處理節點——總資料夾匯入僅秒讀檔頭與切分獨立專案，進入單一活動專案後才由使用者啟動完整**零 API 費本機電腦視覺分析**（清晰度、光流 Jerk 運鏡穩定度、畫面變化、曝光異常、pHash 相似連拍摺疊，加乘原音能量與 Phase 2 本機 MediaPipe 人臉微笑／OpenCV 地平線），讓海選與裁切全程擁有 **4px 品質熱力條**、**智慧預設起點**、**頭尾雙畫面預覽**，以及來源長片的 **`R` 框選多處取段（含輕微節拍磁吸與已取用虛線標記）**；同時以「現場脈絡命名」與「記憶微註記」在幕後靜靜串聯 AI 配樂導演與文青字卡。
+- **核心哲學「人為導演 × 專案級本機 CV＋IMU 副駕駛 × 隱形 AI 協作」**：消滅機械整理與對拍苦工、保留人類策展與回味旅行的樂趣；**明確不做雲端 AI 視覺看影片畫面或自動代剪**，並以使用者情境劃清處理節點——總資料夾匯入僅秒讀檔頭與切分獨立專案，進入單一活動專案後才由使用者啟動完整**零 API 費本機品質分析**（清晰度、光流 Jerk 運鏡穩定度、畫面變化、曝光異常、pHash 相似連拍摺疊，Phase 2 融合 **GoPro / Insta360 / DJI 硬體 IMU 陀螺儀與加速度計遙測**、原音能量與本機 MediaPipe 人臉微笑），讓海選與裁切全程擁有 **4px 品質熱力條**、**智慧預設起點**、**頭尾雙畫面預覽**，以及來源長片的 **`R` 框選多處取段（含輕微節拍磁吸與已取用虛線標記）**；同時以「現場脈絡命名」與「記憶微註記」在幕後靜靜串聯 AI 配樂導演與文青字卡。
+- **跨品牌穿戴裝置與統一旅遊脈絡層**：不綁死 Garmin，Phase 1 本機統一支援 `.FIT / .GPX / .TCX` 三大標準格式涵蓋 Apple Watch、Android Wear OS、Garmin、COROS 與運動手環；Phase 2 以 **Strava API（跨品牌萬用樞紐）＋ Garmin Connect Personal API** 實現自動同步；Phase 3 補齊 Google Maps `Timeline.json` 與 Flighty／住宿 `.ics`。
 - **漸進式里程碑交付**：Phase 0 技術驗證過關後，Phase 1 切分為 **M1A（整理＋專案級 CV＋海選與長片框選）→ M1B（2D 音樂故事板＋熱力條裁切＋照片三風格）→ M1C（無縫預覽＋4K60 MP4 直出＋FCPXML 逃生口）**，每個階段皆可用真實旅遊素材實測。
 - **開源優先與統一渲染管線**：以 `mediabunny`、`wavesurfer.js`、`web-audio-beat-detector`、`rubberband-web`、`@tanstack/react-virtual`、`@dnd-kit`、`@garmin/fitsdk`、`exifr`、`suncalc`、`ical.js`、`motion` 等成熟開源套件為核心；並從 Phase 0 確立**預覽與匯出共用 WebGL2 Fragment Shader 管線**，確保色彩、LUT、照片邊框字卡與縮放所見即所得。
 - **格式、代理與多風格靜態照片**：影片支援 `.MP4`/`.MOV`（自動配對 DJI `.LRF` 與 Insta360 `.LRV` 代理；支援 `AAC` 略過 `apple_apac`、`pcm_s24le` 與無音軌）；靜態照片支援三種呈現風格（**Ken Burns 滿版微動態**、**黑底畫廊完整定格**、**文青白邊相紙框**）與**極簡 Caption**（Phase 1 支援 `.JPG/.PNG/.WEBP`，Phase 2 補齊 `.HEIC` WASM 解碼與 EXIF/Garmin/微註記自動帶入 Caption），海選室預設隱藏照片可一鍵切入避免海量照片淹沒影片。

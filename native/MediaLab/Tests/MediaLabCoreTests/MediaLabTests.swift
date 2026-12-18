@@ -57,3 +57,28 @@ final class MediaLabTests: XCTestCase {
       (0..<12).map { UInt16($0 * 64 + 63) })
   }
 }
+
+extension MediaLabTests {
+  func testPresentationOrderAndCancellation() throws {
+    let feed = Feed()
+    var pixel: CVPixelBuffer?
+    XCTAssertEqual(CVPixelBufferCreate(nil, 2, 2, kCVPixelFormatType_32BGRA, nil, &pixel), 0)
+    let frame = try XCTUnwrap(pixel)
+    feed.frames[1] = frame
+    feed.frames[0] = frame
+    FrameCounter.shared.change(2)
+    defer { feed.close() }
+    XCTAssertTrue(try feed.pop() === frame)
+    XCTAssertEqual(Array(feed.frames.keys), [1])
+    feed.close()
+    XCTAssertEqual(FrameCounter.shared.held, 0)
+    XCTAssertTrue(feed.frames.isEmpty)
+  }
+
+  func testMissingTargetIsNotReplacedByLaterFrame() {
+    let feed = Feed()
+    feed.finished = true
+    XCTAssertThrowsError(try feed.pop())
+    XCTAssertEqual(feed.cursor, 0)
+  }
+}

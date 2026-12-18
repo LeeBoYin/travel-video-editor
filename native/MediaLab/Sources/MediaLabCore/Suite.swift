@@ -14,13 +14,15 @@ func shortStream(_ index: Index, _ mode: String, _ round: Int) throws -> Row {
 
 func stream(
   _ clip: Clip, _ mode: String, _ round: Int, seconds: Double = 5, pace: Double? = nil,
-  cap: Int = Int.max
+  cap: Int = Int.max, onStart: (Double) -> Void = { _ in }
 ) throws -> Row {
   let start = now()
   let decoder = try Decoder(clip)
   let setup = now() - start
   let output = Output()
-  var row = try Batch().run(decoder, limit: seconds, pace: pace, stop: { _, n in n >= cap }) {
+  var row = try Batch().run(
+    decoder, limit: seconds, pace: pace, onStart: onStart, stop: { _, n in n >= cap }
+  ) {
     image, _ in
     if mode == "B" || mode == "C" { try output.receive(image, mode) }
   }
@@ -150,23 +152,39 @@ func single(_ index: Index, _ random: [Int64], _ folder: String) throws {
   if clip.id == "M4" { for round in 1...3 { try scrub(index, round) } }
 }
 
-func dual(_ main: Clip, _ second: Index, _ random: [Int64], _ mode: String, _ round: Int)
+private func isFinished(_ signal: DispatchSemaphore) -> Bool {
+  signal.wait(timeout: .now()) == .success
+}
+
+func dual(
+  _ main: Clip, _ second: Index, _ random: [Int64], _ mode: String, _ round: Int,
+  common: Bool = false
+)
   async throws
 {
-  let (started, signal) = AsyncStream<Void>.makeStream()
+  let (started, signal) = AsyncStream<Double>.makeStream()
   let finished = DispatchSemaphore(value: 0)
   let task = Task.detached { () throws -> Row in
     defer { finished.signal() }
-    signal.finish()
+    defer { signal.finish() }
+    if !common { signal.finish() }
     return try stream(
-      main, mode, round, seconds: mode == "preload" ? 1.2 : 5, pace: mode == "preload" ? 60 : nil)
+      main, mode, round, seconds: mode == "preload" ? 1.2 : 5, pace: mode == "preload" ? 60 : nil,
+      onStart: { time in
+        if common {
+          signal.yield(time)
+          signal.finish()
+        }
+      })
   }
-  for await _ in started {}
+  var anchor = 0.0
+  for await time in started { anchor = time }
   var results = [Row]()
   switch mode {
   case "preload":
     // Only this test follows a playback clock. Hold the decoded buffer until cut.
-    try await Task.sleep(nanoseconds: 800_000_000)
+    try await Task.sleep(
+      nanoseconds: common ? UInt64(max(0, anchor + 800 - now()) * 1e6) : 800_000_000)
     let requested = now()
     let decoder = try Decoder(second.clip)
     let setup = now() - requested
@@ -189,6 +207,8 @@ func dual(_ main: Clip, _ second: Index, _ random: [Int64], _ mode: String, _ ro
     let primary = try await task.value
     withExtendedLifetime(retained) {
       let cut = (primary["start"] as! Double) + 1000
+      row["common"] = common
+      row["lead"] = cut - requested
       row["margin"] = cut - available
       row["target"] = second.middle
       row["setup"] = setup
@@ -209,7 +229,7 @@ func dual(_ main: Clip, _ second: Index, _ random: [Int64], _ mode: String, _ ro
       row["decoderSetup"] = creation
       row["cancelled"] = i == 1
       results.append(row)
-      if finished.wait(timeout: .now()) == .success { break }
+      if isFinished(finished) { break }
     }
   default:
     results.append(try shortStream(second, mode, round))
@@ -279,6 +299,7 @@ public func suite(_ mode: String, _ folder: String, _ input: Data) async throws 
     }
     if mode == "single" { try single(index, job.random, folder) }
   }
+  if mode.hasPrefix("metal-") { try await metalSuite(mode, indices, jobs, folder) }
   if mode == "dual" {
     let main = indices["M4"]!.clip
     for (mode, id) in [

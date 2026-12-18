@@ -32,3 +32,6 @@ tempo-project.json
 
 # Swift Package Manager
 /native/MediaLab/.build/
+
+# Personal review notes
+/docs/review/

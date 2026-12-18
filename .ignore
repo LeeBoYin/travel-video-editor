@@ -1,0 +1,6 @@
+# Local reviews and optional native benchmarks are outside routine searches.
+/docs/review/
+/native/MediaLab/
+/docs/PHASE_0_RESULTS.md
+/scripts/check-0c-1d.py
+/scripts/check-0c-1e.py

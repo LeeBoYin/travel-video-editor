@@ -3,10 +3,10 @@ import VideoToolbox
 
 typealias Row = [String: Any]
 func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
+private let outputLock = NSLock()
 func emit(_ row: Row) {
   let data = try! JSONSerialization.data(withJSONObject: row)
-  print(String(decoding: data, as: UTF8.self))
-  fflush(stdout)
+  outputLock.withLock { FileHandle.standardOutput.write(data + Data([10])) }
 }
 func stats(_ values: [Double]) -> [Double] {
   let a = values.sorted()
@@ -76,18 +76,21 @@ final class Clip {
 }
 final class Decoder {
   let session: VTDecompressionSession, hardware: Bool, requiredStatus: OSStatus, clip: Clip
-  init(_ clip: Clip) throws {
+  init(_ clip: Clip, metal: Bool = false) throws {
     self.clip = clip
     var s: VTDecompressionSession?
     func create(_ require: Bool) -> OSStatus {
-      VTDecompressionSessionCreate(
+      var attributes: [CFString: Any] = [
+        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+      ]
+      if metal { attributes[kCVPixelBufferMetalCompatibilityKey] = true }
+      return VTDecompressionSessionCreate(
         allocator: nil, formatDescription: clip.format,
         decoderSpecification: [
           kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: require
         ] as CFDictionary,
-        imageBufferAttributes: [
-          kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        ] as CFDictionary, outputCallback: nil, decompressionSessionOut: &s)
+        imageBufferAttributes: attributes as CFDictionary, outputCallback: nil,
+        decompressionSessionOut: &s)
     }
     requiredStatus = create(true)
     if requiredStatus != 0 { try check(create(false)) }
@@ -118,10 +121,13 @@ final class Batch {
   var error: OSStatus = 0
   func run(
     _ decoder: Decoder, start: CMTime = .zero, limit: Double = .infinity, pace: Double? = nil,
+    onStart: (Double) -> Void = { _ in }, beforeSend: (Int) throws -> Void = { _ in },
+    onPacket: (Int64, Int, Double) -> Void = { _, _, _ in },
     stop: (Int64, Int) -> Bool = { _, _ in false },
     consume: @escaping (CVPixelBuffer, Int64) throws -> Void = { _, _ in }
   ) throws -> Row {
     let begin = now()
+    onStart(begin)
     let memoryBefore = memory()
     let clip = decoder.clip
     let (reader, out) = try clip.reader(start)
@@ -143,6 +149,7 @@ final class Batch {
           let delay = Double(submitted) / pace - (now() - begin) / 1000
           if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         }
+        try beforeSend(submitted)
         slots.wait()
         lock.withLock {
           submitted += 1
@@ -150,6 +157,7 @@ final class Batch {
         }
         meter.lock.withLock { meter.sent += 1 }
         let sent = now()
+        onPacket(time.convertScale(clip.scale, method: .default).value, submitted, sent)
         let code = VTDecompressionSessionDecodeFrame(
           decoder.session, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression],
           infoFlagsOut: nil

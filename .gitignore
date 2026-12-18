@@ -20,6 +20,7 @@ yarn-debug.log*
 .idea/
 
 # Local test media & project files (never commit large footage)
+/test videos (git ignore)/
 *.mp4
 *.MP4
 *.mov

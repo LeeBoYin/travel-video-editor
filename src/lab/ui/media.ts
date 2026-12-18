@@ -1,5 +1,6 @@
 import { inspect, decode, type Metadata, type Position } from '../../media/decode/probe'
-import { isProxy, matchProxy, supported, walk, type Entry } from '../../media/import/catalog'
+import { isProxy, matchProxy, resolveSource, supported, walk, type Entry } from '../../media/import/catalog'
+import { readCadence } from '../../media/import/timing'
 import { environment, measure } from '../metrics/run'
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
@@ -15,6 +16,7 @@ const folder = el<HTMLButtonElement>('folder')
 const save = el<HTMLButtonElement>('probe-save')
 type Clip = Entry & { id: string, meta?: Metadata, duration: number | null, error?: string }
 let files: Clip[] = []
+const matches = new Map<string, { proxy?: Clip, reason: string }>()
 let reports: unknown[] = []
 let batch = ''
 
@@ -24,11 +26,11 @@ function busy(state: boolean) {
   save.disabled = state || !reports.length
 }
 
-function selected() {
+function selected(precise = false) {
   const original = files.find(f => f.id === list.value)!
-  const { proxy, reason } = matchProxy(original, files)
+  const { proxy, reason } = matches.get(original.id)!
   source.disabled = !proxy
-  const clip = source.value === 'proxy' && proxy ? proxy : original
+  const clip = resolveSource(original, source.value === 'proxy' ? proxy : undefined, precise ? 'trim' : 'preview')
   return { clip, reason, original }
 }
 
@@ -46,6 +48,7 @@ function show() {
 
 async function mount(entries: AsyncIterable<Entry> | Iterable<Entry>) {
   files = []
+  matches.clear()
   reports = [{ ...environment(), startedAt: new Date().toISOString() }]
   batch = crypto.randomUUID()
   list.replaceChildren()
@@ -73,7 +76,9 @@ async function mount(entries: AsyncIterable<Entry> | Iterable<Entry>) {
     }
     const pairs = []
     for (const file of files.filter(f => !isProxy(f.path))) {
-      const { reason, proxy } = matchProxy(file, files)
+      const pair = await matchProxy(file, files, clip => readCadence(clip.file))
+      matches.set(file.id, pair)
+      const { reason, proxy } = pair
       list.add(new Option(file.id + ' · ' + file.path + (file.error ? '（讀取失敗）' : ''), file.id))
       pairs.push({ id: file.id, reason, proxy: proxy?.id })
     }
@@ -81,8 +86,7 @@ async function mount(entries: AsyncIterable<Entry> | Iterable<Entry>) {
     status.textContent = '原檔 ' + list.length + ' · 已配對 ' + pairs.filter(p => p.proxy).length +
       ' · 未配對代理 ' + (files.length-list.length-pairs.filter(p => p.proxy).length) +
       ' · 讀取失敗 ' + files.filter(f => f.error).length
-    source.value = 'original'
-    show()
+    resetSource()
   } catch { status.textContent = '列舉失敗，請檢查資料夾讀取權限並重選。' }
   finally { busy(false) }
 }
@@ -101,29 +105,37 @@ picker.onchange = () => {
   if (file) void mount([{ file, path: file.name }])
   picker.value = ''
 }
-list.onchange = () => { source.value = 'original'; show() }
+function resetSource() {
+  const proxy = matches.get(list.value)?.proxy
+  source.value = proxy?.meta?.video.supported ? 'proxy' : 'original'
+  show()
+}
+list.onchange = resetSource
 source.onchange = show
 
-async function probe(position: Position) {
-  const { clip } = selected()
+async function probe(position: Position, precise = false) {
+  const { clip, original } = selected(precise)
+  const kind = clip === original ? '原檔' : '代理'
   const meta = clip.meta
   if (!meta) { result.textContent = '無法解析此檔案'; return }
   busy(true)
   canvas.width = 0
   result.textContent = '解碼中…'
   try {
-    const report = await measure('0B-decode', { id: clip.id, position }, async () =>
-      [await decode(clip.file, meta, position, canvas)])
+    const inputs = { id: clip.id, originalId: original.id, position, purpose: precise ? 'trim' : 'preview' }
+    const report = await measure('0B-decode', inputs, async () =>
+      [await decode(clip.file, meta, position, canvas, original.duration!)])
     reports.push({ ...report, error: report.error ? 'decode failed' : null })
     const check = report.trials.at(-1)?.checks[0]
-    result.textContent = report.error ?? (check ?
+    result.textContent = kind + ' · ' + (report.error ?? (check ?
       (report.pass ? '3 輪通過' : '請檢查') + ' · 來源 PTS ' + check.pts +
       ' · 解碼 PTS ' + check.decodedPts + ' · 首段音訊 ' + check.audio +
-      ' · 中位數 ' + report.medianMs?.toFixed(2) + ' ms' : '未取得樣本')
+      ' · 中位數 ' + report.medianMs?.toFixed(2) + ' ms' : '未取得樣本'))
   } finally { busy(false) }
 }
 for (const key of ['first','middle','last'] as const) el(key).onclick = () => probe(key)
 el('seek').onclick = () => probe(el<HTMLInputElement>('second').valueAsNumber)
+el('precise').onclick = () => probe(el<HTMLInputElement>('second').valueAsNumber, true)
 save.onclick = () => {
   const link = document.createElement('a')
   link.download = '0B-' + batch + '.json'

@@ -50,8 +50,9 @@ export async function inspect(file: File) {
 export type Metadata = Awaited<ReturnType<typeof inspect>>
 export type Position = 'first' | 'middle' | 'last' | number
 
-export async function decode(file: File, meta: Metadata, position: Position, canvas: HTMLCanvasElement) {
-  const { firstPts, lastPts, scale, duration, width, height } = meta.video
+export async function decode(file: File, meta: Metadata, position: Position, canvas: HTMLCanvasElement, originalDuration = meta.video.duration) {
+  const { firstPts, lastPts, scale, width, height } = meta.video
+  const duration = Math.min(originalDuration, meta.video.duration)
   const seconds = position === 'first' ? 0 : position === 'middle' ? duration / 2 :
     position === 'last' ? (lastPts-firstPts)/scale : position
   if (!Number.isFinite(seconds) || seconds < 0 || seconds >= duration) throw new RangeError('超出片長')

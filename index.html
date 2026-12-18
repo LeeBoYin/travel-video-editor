@@ -7,8 +7,30 @@
   <script type="module" src="/src/lab/ui/main.ts"></script>
 </head>
 <body>
-  <header><strong>Travel Video Editor</strong> / Phase 0 Lab <span>0A · 本機驗證</span></header>
+  <header><strong>Travel Video Editor</strong> / Phase 0 Lab <span>0B · 本機驗證</span></header>
   <main>
+    <small>0B　/　單檔讀取與解碼</small>
+    <h1>素材檢查</h1>
+    <p>只讀取你選的影片或資料夾（含子目錄）。重選前請下載要保留的報告。</p>
+    <div class="actions">
+      <button id="folder">選取資料夾</button>
+      <label>單檔 <input type="file" id="files" accept=".mp4,.mov"></label>
+      <button id="probe-save" disabled>下載匿名報告</button>
+    </div>
+    <p id="probe-status" role="status">尚未選取素材</p>
+    <fieldset disabled id="controls">
+      <select id="clips" aria-label="素材"></select>
+      <select id="source" aria-label="來源"><option value="original">原檔</option><option value="proxy">代理</option></select>
+      <div class="actions">
+        <button id="first">首幀</button><button id="middle">中間</button><button id="last">末幀</button>
+        <input id="second" type="number" min="0" value="0" step="0.01" aria-label="相對秒數">
+        <button id="seek">指定秒數取幀</button>
+      </div>
+      <strong id="probe-result" role="status"></strong>
+      <section><canvas id="frame" width="0"></canvas><pre id="metadata"></pre></section>
+    </fieldset>
+    <p>僅供檢查解碼。Canvas 顏色未經 T01 校驗。音訊只解碼首段，尚未測試混音與同步。</p>
+    <hr>
     <small>T03　/　時間核心</small>
     <h1>節拍與影格邊界</h1>
     <p>107 BPM　·　每格 8 拍　·　60 fps　·　100 格</p>

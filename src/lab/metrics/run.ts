@@ -1,5 +1,9 @@
 declare const __BUILD__: { commit: string, lockSha256: string }
 
+export function environment() {
+  return { build: __BUILD__, browser: navigator.userAgent }
+}
+
 type Counters = { decoders: number, openFrames: number, queueDepth: number, droppedFrames: number }
 
 export async function measure<T extends { pass: boolean }>(
@@ -38,7 +42,7 @@ export async function measure<T extends { pass: boolean }>(
   const pass = error === null && trials.every(t => t.checks.length && t.checks.every(c => c.pass))
   const medianMs = trials.length === 3 ? trials.map(t => t.durationMs).sort((a,b) => a-b)[1]! : null
   return {
-    runId, startedAt, caseId, inputs, build: __BUILD__, browser: navigator.userAgent,
+    runId, startedAt, caseId, inputs, ...environment(),
     pass, error, trials, medianMs, events, samples,
   }
 }

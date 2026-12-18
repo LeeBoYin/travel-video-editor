@@ -51,3 +51,4 @@ save.onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
 display()
+import './media'

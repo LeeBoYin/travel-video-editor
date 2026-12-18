@@ -1,0 +1,133 @@
+import { inspect, decode, type Metadata, type Position } from '../../media/decode/probe'
+import { isProxy, matchProxy, supported, walk, type Entry } from '../../media/import/catalog'
+import { environment, measure } from '../metrics/run'
+
+const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+const list = el<HTMLSelectElement>('clips')
+const source = el<HTMLSelectElement>('source')
+const canvas = el<HTMLCanvasElement>('frame')
+const status = el('probe-status')
+const info = el('metadata')
+const result = el('probe-result')
+const controls = el<HTMLFieldSetElement>('controls')
+const picker = el<HTMLInputElement>('files')
+const folder = el<HTMLButtonElement>('folder')
+const save = el<HTMLButtonElement>('probe-save')
+type Clip = Entry & { id: string, meta?: Metadata, duration: number | null, error?: string }
+let files: Clip[] = []
+let reports: unknown[] = []
+let batch = ''
+
+function busy(state: boolean) {
+  controls.disabled = state || !list.length
+  folder.disabled = picker.disabled = state
+  save.disabled = state || !reports.length
+}
+
+function selected() {
+  const original = files.find(f => f.id === list.value)!
+  const { proxy, reason } = matchProxy(original, files)
+  source.disabled = !proxy
+  const clip = source.value === 'proxy' && proxy ? proxy : original
+  return { clip, reason, original }
+}
+
+function show() {
+  canvas.width = 0
+  result.textContent = ''
+  if (!list.length) { info.textContent = ''; return }
+  const { clip, reason } = selected()
+  const meta = clip.meta
+  info.textContent = [clip.path, reason, meta ? JSON.stringify({
+    ...meta.video, timebase: '1/' + meta.video.scale, audio: meta.audio, selected: meta.selected,
+    time: meta.time, gps: meta.gps ?? '未知',
+  }, null, 2) : clip.error].join('\n')
+}
+
+async function mount(entries: AsyncIterable<Entry> | Iterable<Entry>) {
+  files = []
+  reports = [{ ...environment(), startedAt: new Date().toISOString() }]
+  batch = crypto.randomUUID()
+  list.replaceChildren()
+  show()
+  busy(true)
+  status.textContent = '讀取檔案中…'
+  const start = performance.now()
+  try {
+    for await (const entry of entries) {
+      if (!supported(entry.path)) continue
+      const clip: Clip = { ...entry, id: 'M' + (files.length + 1), duration: null }
+      const before = performance.now()
+      try {
+        clip.meta = await inspect(entry.file)
+        clip.duration = clip.meta.video.duration
+      } catch (error) {
+        clip.error = error instanceof Error ? error.message : '無法讀取'
+      }
+      files.push(clip)
+      const meta = clip.meta
+      reports.push({ id: clip.id, proxy: isProxy(clip.path), elapsedMs: performance.now()-before,
+        video: meta?.video, audio: meta?.audio, selected: meta?.selected, timeSource: meta?.time.source,
+        hasGps: !!meta?.gps, readable: !!meta })
+      status.textContent = '已讀取 ' + files.length + ' 個檔案'
+    }
+    const pairs = []
+    for (const file of files.filter(f => !isProxy(f.path))) {
+      const { reason, proxy } = matchProxy(file, files)
+      list.add(new Option(file.id + ' · ' + file.path + (file.error ? '（讀取失敗）' : ''), file.id))
+      pairs.push({ id: file.id, reason, proxy: proxy?.id })
+    }
+    reports.push({ pairs, scanMs: performance.now()-start })
+    status.textContent = '原檔 ' + list.length + ' · 已配對 ' + pairs.filter(p => p.proxy).length +
+      ' · 未配對代理 ' + (files.length-list.length-pairs.filter(p => p.proxy).length) +
+      ' · 讀取失敗 ' + files.filter(f => f.error).length
+    source.value = 'original'
+    show()
+  } catch { status.textContent = '列舉失敗，請檢查資料夾讀取權限並重選。' }
+  finally { busy(false) }
+}
+
+type DirectoryWindow = Window & { showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle> }
+folder.onclick = async () => {
+  const browser = window as DirectoryWindow
+  if (!browser.showDirectoryPicker) { status.textContent = '請使用桌面版 Chrome 或選取單檔。'; return }
+  try { await mount(walk(await browser.showDirectoryPicker())) }
+  catch (error) {
+    if (!(error instanceof DOMException && error.name === 'AbortError')) status.textContent = '未取得目錄權限'
+  }
+}
+picker.onchange = () => {
+  const file = picker.files?.[0]
+  if (file) void mount([{ file, path: file.name }])
+  picker.value = ''
+}
+list.onchange = () => { source.value = 'original'; show() }
+source.onchange = show
+
+async function probe(position: Position) {
+  const { clip } = selected()
+  const meta = clip.meta
+  if (!meta) { result.textContent = '無法解析此檔案'; return }
+  busy(true)
+  canvas.width = 0
+  result.textContent = '解碼中…'
+  try {
+    const report = await measure('0B-decode', { id: clip.id, position }, async () =>
+      [await decode(clip.file, meta, position, canvas)])
+    reports.push({ ...report, error: report.error ? 'decode failed' : null })
+    const check = report.trials.at(-1)?.checks[0]
+    result.textContent = report.error ?? (check ?
+      (report.pass ? '3 輪通過' : '請檢查') + ' · 來源 PTS ' + check.pts +
+      ' · 解碼 PTS ' + check.decodedPts + ' · 首段音訊 ' + check.audio +
+      ' · 中位數 ' + report.medianMs?.toFixed(2) + ' ms' : '未取得樣本')
+  } finally { busy(false) }
+}
+for (const key of ['first','middle','last'] as const) el(key).onclick = () => probe(key)
+el('seek').onclick = () => probe(el<HTMLInputElement>('second').valueAsNumber)
+save.onclick = () => {
+  const link = document.createElement('a')
+  link.download = '0B-' + batch + '.json'
+  link.href = URL.createObjectURL(new Blob([JSON.stringify({ batch, reports },null,2)], { type:'application/json' }))
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href),1000)
+}

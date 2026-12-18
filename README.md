@@ -6,11 +6,14 @@
 
 > 完整產品規格與畫面線框：[docs/PRD.md](./docs/PRD.md)（v1.10）｜視覺主題與動效規範：[docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)（v1.1）｜[Phase 0 驗證計畫](./docs/PHASE_0.md)
 
-> 目前進行 Phase 0。已驗證 [0A 時間核心與 Lab](./docs/PHASE_0_RESULTS.md)，影音相容性與效能尚待實測。以下為產品目標。
+> 目前進行 Phase 0。已完成 [0A 與 0B 合成素材測試](./docs/PHASE_0_RESULTS.md)，四機相容性與效能尚待實測。以下為產品目標。
 
 ## 執行 Phase 0 Lab
 
-本機驗證使用 Node.js 24。執行 `npm ci`、`npm run dev`，用 Chrome 開啟終端機顯示的本機網址。按「執行 3 輪」後，可選取本頁任一筆紀錄下載 JSON。0A 不需素材。
+本機驗證使用 Node.js 24。執行 `npm ci`、`npm run dev`，用 Chrome 開啟終端機顯示的本機網址。
+
+- 0B 在「素材檢查」選單一 MP4／MOV，或選小型測試資料夾。選取原檔或代理後，按首幀、中間、末幀或輸入從影片起點算起的秒數。每次跑三輪。重新選檔前可下載匿名報告。畫面會顯示本機路徑或檔名、拍攝時間與 GPS，分享截圖前請遮蔽。
+- 0A 在下方「節拍與影格邊界」按「執行 3 輪」，可選取本頁任一筆紀錄下載 JSON。無需素材。
 
 執行 `npm test` 跑單元測試，`npm run build` 做型別檢查與正式建置，`npm run preview` 預覽建置結果。
 

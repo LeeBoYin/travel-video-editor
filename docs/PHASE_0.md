@@ -1,6 +1,6 @@
 # Phase 0 技術驗證計畫
 
-依據 [PRD v1.10](./PRD.md) §5、§7、§8 與 [Design System v1.1](./DESIGN_SYSTEM.md) §4。**狀態：尚未執行。** 本文列的是測試方法與判定標準，所有效能數字都待驗證。
+依據 [PRD v1.10](./PRD.md) §5、§7、§8 與 [Design System v1.1](./DESIGN_SYSTEM.md) §4。**狀態：已完成 [0A 時間計算與 Lab 驗證](./PHASE_0_RESULTS.md)。** 本文列的是測試方法與判定標準，影音效能數字都待驗證。
 
 要回答的問題是，Chrome on macOS 能否讓使用者用真實四機素材剪完第一支短片，並優先在本機輸出 4K60 SDR MP4？若直出受阻，哪一條 FCPXML 路徑已實際剪完並輸出？
 

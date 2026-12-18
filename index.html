@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phase 0 Lab · Travel Video Editor</title>
+  <script type="module" src="/src/lab/ui/main.ts"></script>
+</head>
+<body>
+  <header><strong>Travel Video Editor</strong> / Phase 0 Lab <span>0A · 本機驗證</span></header>
+  <main>
+    <small>T03　/　時間核心</small>
+    <h1>節拍與影格邊界</h1>
+    <p>107 BPM　·　每格 8 拍　·　60 fps　·　100 格</p>
+    <div class="actions">
+      <button id="run">執行 3 輪</button>
+      <button id="save" disabled>下載 JSON 報告</button>
+      <strong role="status" id="status">尚未執行</strong>
+    </div>
+    <section>
+      <table>
+        <thead><tr><th>第一拍偏移</th><th>格次</th><th>預期幀</th><th>實際幀</th><th>判定</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <aside>
+        <small>執行紀錄</small>
+        <p id="duration">耗時中位數　—</p>
+        <pre id="log">等待執行</pre>
+        <select id="history" aria-label="本頁執行紀錄" hidden></select>
+      </aside>
+    </section>
+    <p>僅驗證切點計算。VFR 取幀與音畫同步尚未測試。重新整理前請下載要保留的紀錄。</p>
+  </main>
+</body>
+</html>

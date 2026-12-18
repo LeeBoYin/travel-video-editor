@@ -1,0 +1,20 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #101317; color: #e6ebf2; font: 15px/1.6 system-ui }
+header { padding: 18px 5%; border-bottom: 1px solid #303640; color: #aab4bf }
+header strong { color: white; margin-right: 12px }
+header span { float: right }
+main { width: min(980px, 92%); margin: 7vh auto }
+small, td:last-child { color: #85dfc7; letter-spacing: .08em }
+h1 { margin: 6px 0; font-size: 32px }
+p, th { color: #aab4bf; font-weight: 400 }
+.actions { display: flex; align-items: center; gap: 14px; margin: 30px 0; flex-wrap: wrap }
+button, select { font: inherit; padding: 9px 16px; border: 1px solid #414958; border-radius: 7px; color: inherit; background: #222831; cursor: pointer }
+#run { background: #85dfc7; color: #092f29; font-weight: bold }
+button:disabled { opacity: .5; cursor: default }
+section { display: grid; grid-template-columns: 3fr 1fr; background: #191e25; border: 1px solid #303640; border-radius: 10px; overflow: auto }
+table { border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums }
+th, td { padding: 13px 16px; white-space: nowrap; border-bottom: 1px solid #303640 }
+th:first-child, td:first-child { text-align: left }
+aside { padding: 20px; border-left: 1px solid #303640 }
+pre { line-height: 2 }
+@media (max-width: 800px) { section { grid-template-columns: 1fr } th,td { padding: 9px 5px } header span { display: none } }

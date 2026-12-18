@@ -6,7 +6,13 @@
 
 > 完整產品規格與畫面線框：[docs/PRD.md](./docs/PRD.md)（v1.10）｜視覺主題與動效規範：[docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)（v1.1）｜[Phase 0 驗證計畫](./docs/PHASE_0.md)
 
-> 目前在開發前規劃階段。以下為產品目標，影音相容性與效能尚待實測。第一個可用版本要能從真實旅行素材剪完約 60 秒的短片。
+> 目前進行 Phase 0。已驗證 [0A 時間核心與 Lab](./docs/PHASE_0_RESULTS.md)，影音相容性與效能尚待實測。以下為產品目標。
+
+## 執行 Phase 0 Lab
+
+本機驗證使用 Node.js 24。執行 `npm ci`、`npm run dev`，用 Chrome 開啟終端機顯示的本機網址。按「執行 3 輪」後，可選取本頁任一筆紀錄下載 JSON。0A 不需素材。
+
+執行 `npm test` 跑單元測試，`npm run build` 做型別檢查與正式建置，`npm run preview` 預覽建置結果。
 
 ---
 

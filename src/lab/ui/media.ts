@@ -1,3 +1,4 @@
+import { t01 } from '../cases/t01'
 import { inspect, decode, type Metadata, type Position } from '../../media/decode/probe'
 import { isProxy, matchProxy, resolveSource, supported, walk, type Entry } from '../../media/import/catalog'
 import { readCadence } from '../../media/import/timing'
@@ -37,6 +38,7 @@ function selected(precise = false) {
 function show() {
   canvas.width = 0
   result.textContent = ''
+  el('upload-result').textContent = ''
   if (!list.length) { info.textContent = ''; return }
   const { clip, reason } = selected()
   const meta = clip.meta
@@ -138,8 +140,38 @@ el('seek').onclick = () => probe(el<HTMLInputElement>('second').valueAsNumber)
 el('precise').onclick = () => probe(el<HTMLInputElement>('second').valueAsNumber, true)
 save.onclick = () => {
   const link = document.createElement('a')
-  link.download = '0B-' + batch + '.json'
+  link.download = 'Lab-' + batch + '.json'
   link.href = URL.createObjectURL(new Blob([JSON.stringify({ batch, reports },null,2)], { type:'application/json' }))
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href),1000)
+}
+
+function rangeName(value: boolean | null | undefined) {
+  return value == null ? '未知' : value ? 'Full' : 'Limited'
+}
+
+el('upload').onclick = async () => {
+  const { clip, original } = selected()
+  const out = el('upload-result')
+  if (!clip.meta) { out.textContent = '無法解析此檔案'; return }
+  const seconds = el<HTMLInputElement>('second').valueAsNumber
+  const run = { caseId: '0C-1', id: clip.id, originalId: original.id, seconds, runId: crypto.randomUUID() }
+  busy(true)
+  out.textContent = '檢查中…'
+  try {
+    const report = await t01(clip.file, clip.meta, seconds, original.duration!)
+    reports.push({ ...run, ...report })
+    const { data } = report
+    out.textContent = [
+      clip.id + ' · PTS ' + report.pts + ' / ' + report.scale + (report.ptsMatch ? '' : ' 解碼 PTS 不符'),
+      '範圍（檔案 → 解碼）' + rangeName(report.track.fullRange) + ' → ' + rangeName(data.color.fullRange),
+      (data.format ?? '格式未公開') + ' · Y 階數 ' + ('levels' in data.native ? data.native.levels : data.native.error),
+      ...data.textures.map(t => t.format + ' · ' + ('levels' in t ? 'R 階數 ' + t.levels : t.error)),
+      '讀回 ' + data.readback + ' · 詳細像素見匿名報告',
+    ].join('\n')
+  } catch (e) {
+    const error = e instanceof RangeError ? '超出片長' : '解碼或 WebGL2 探測失敗'
+    reports.push({ ...run, error })
+    out.textContent = error
+  } finally { busy(false) }
 }

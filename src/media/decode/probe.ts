@@ -1,4 +1,4 @@
-import { AudioSampleSink, BlobSource, EncodedPacketSink, Input, MP4, QTFF, VideoSampleSink } from 'mediabunny'
+import { AudioSampleSink, BlobSource, EncodedPacketSink, Input, MP4, QTFF, VideoSampleSink, type VideoSample } from 'mediabunny'
 import { shootingTime } from '../import/catalog'
 
 function open(file: File) {
@@ -50,8 +50,9 @@ export async function inspect(file: File) {
 export type Metadata = Awaited<ReturnType<typeof inspect>>
 export type Position = 'first' | 'middle' | 'last' | number
 
-export async function decode(file: File, meta: Metadata, position: Position, canvas: HTMLCanvasElement, originalDuration = meta.video.duration) {
-  const { firstPts, lastPts, scale, width, height } = meta.video
+export async function withSample<T>(file: File, meta: Metadata, position: Position, originalDuration: number,
+  read: (sample: VideoSample, input: Input) => Promise<T>) {
+  const { firstPts, lastPts, scale } = meta.video
   const duration = Math.min(originalDuration, meta.video.duration)
   const seconds = position === 'first' ? 0 : position === 'middle' ? duration / 2 :
     position === 'last' ? (lastPts-firstPts)/scale : position
@@ -68,11 +69,18 @@ export async function decode(file: File, meta: Metadata, position: Position, can
     const pts = Math.round(packet.timestamp * scale)
     const decodedPts = Math.round(sample.timestamp * scale)
     try {
-      const ratio = Math.min(1, 960/width, 540/height)
-      canvas.width = Math.round(width*ratio)
-      canvas.height = Math.round(height*ratio)
-      sample.draw(canvas.getContext('2d')!, 0, 0, canvas.width, canvas.height)
+      return { seconds, pts, decodedPts, data: await read(sample, input) }
     } finally { sample.close() }
+  } finally { input.dispose() }
+}
+
+export async function decode(file: File, meta: Metadata, position: Position, canvas: HTMLCanvasElement, originalDuration = meta.video.duration) {
+  const { width, height } = meta.video
+  const { seconds, pts, decodedPts, data } = await withSample(file, meta, position, originalDuration, async (sample, input) => {
+    const ratio = Math.min(1, 960/width, 540/height)
+    canvas.width = Math.round(width*ratio)
+    canvas.height = Math.round(height*ratio)
+    sample.draw(canvas.getContext('2d')!, 0, 0, canvas.width, canvas.height)
 
     let audio = meta.audio.length ? '無適用音軌' : '無音軌'
     let audioOk = !meta.audio.length
@@ -88,6 +96,7 @@ export async function decode(file: File, meta: Metadata, position: Position, can
         } else audio = '無音訊樣本'
       } catch { audio = '音訊解碼失敗' }
     }
-    return { seconds, pts, decodedPts, audio, pass: pts === decodedPts && audioOk }
-  } finally { input.dispose() }
+    return { audio, audioOk }
+  })
+  return { seconds, pts, decodedPts, audio: data.audio, pass: pts === decodedPts && data.audioOk }
 }

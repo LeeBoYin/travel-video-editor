@@ -2,20 +2,34 @@
 
 **把躺在硬碟裡的幾百支旅遊短片，輕鬆變成一部有節奏、有專屬配樂的 4K 紀念影片。**
 
-這是一個專為**旅遊、登山、單車與徒步記錄**打造的**純本機桌面 Web PWA**——結合**旅遊脈絡自動整理（日期／GPS／Garmin）**、**2D 音樂小節故事板**、**輕量 BYOK AI 輔助**，以及**依真實旅程起伏與轉場生成的專屬配樂引擎**，一次解決旅遊剪輯從「整理素材」到「找歌踩點」的全部痛點。
+這是一個專為**旅遊、登山、單車與徒步記錄**打造的**純本機 macOS 原生 App**——結合**旅遊脈絡自動整理（日期／GPS／Garmin）**、**2D 音樂小節故事板**、**輕量 BYOK AI 輔助**，以及**依真實旅程起伏與轉場生成的專屬配樂引擎**，一次解決旅遊剪輯從「整理素材」到「找歌踩點」的全部痛點。
 
-> 完整產品規格與畫面線框：[docs/PRD.md](./docs/PRD.md)（v1.10）｜視覺主題與動效規範：[docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)（v1.1）｜[Phase 0 驗證計畫](./docs/PHASE_0.md)
+> 完整產品規格與畫面線框：[docs/PRD.md](./docs/PRD.md)（v1.12）｜介面設計原則：[docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)（v2.0 待討論）｜[Phase 0 驗證計畫](./docs/PHASE_0.md)
 
-> 目前進行 Phase 0。已完成 [0A 與 0B 真機樣本驗證紀錄](./docs/PHASE_0_RESULTS.md)。七組代理皆已自動配對。兩組 DJI 代理有一幀偏移，精確取幀固定讀原檔。以下為產品目標。
+> 目前進行 Phase 0，已完成 0C-1d 原生解碼驗證。整幀比對 54/54，暖取幀 P95 約 164 ms。切點預載仍有延遲風險，實際顯示待測。[完整實測紀錄](./docs/PHASE_0_RESULTS.md)。以下為產品目標。
 
 ## 執行 Phase 0 Lab
 
-本機驗證使用 Node.js 24。執行 `npm ci`、`npm run dev`，用 Chrome 開啟終端機顯示的本機網址。
+### 原生 MediaLab
 
-- 0B 在「素材檢查」選單一 MP4／MOV，或選小型測試資料夾。預設使用可解碼的代理，無代理時用原檔。可切換來源，按首幀、中間、末幀或輸入相對秒數預覽。「原檔精確取幀」固定從原檔讀取指定秒數，不改變預覽選擇。每次跑三輪。重新選檔前可下載匿名報告。畫面會顯示本機路徑或檔名、拍攝時間與 GPS，分享截圖前請遮蔽。
-- 0A 在下方「節拍與影格邊界」按「執行 3 輪」，可選取本頁任一筆紀錄下載 JSON。無需素材。
+在 Apple Silicon Mac 以 arm64 執行。需要 Xcode 的 Swift 工具鏈、Python 3、FFmpeg 與 ffprobe。請從 repo 根目錄執行，接上電源，關閉其他影音工作。實片目錄包含固定的 25 支素材，按檔名排序取 M1、M2、M4、M6、M12、M13、M24、M25。兩支灰階片由既有腳本產生。缺檔或清單不符會停止，該批列未測。
 
-執行 `npm test` 跑單元測試，`npm run build` 做型別檢查與正式建置，`npm run preview` 預覽建置結果。
+```sh
+swift test --package-path native/MediaLab -c release
+swift build --package-path native/MediaLab -c release
+fixtures="$(sh scripts/fixtures-0c.sh)"
+media="test videos (git ignore)"
+report="logs/0c-1d/$(date +%Y%m%d-%H%M%S)"
+python3 scripts/check-0c-1d.py run "$fixtures" "$media" "$report"
+```
+
+完整一輪包含至少 10 分鐘實際循環。每次請用新的報告目錄。匿名 JSONL、固定跳轉清單與整幀比對用的原始像素（約 1 GB）都留在本機。原始像素仍能還原畫面，請勿上傳。保留兩個素材目錄和報告，可用下列指令只重做核對。
+
+```sh
+python3 scripts/check-0c-1d.py check "$fixtures" "$media" "$report"
+```
+
+分段執行時，將 `run` 換成 `loop`（10 分鐘）、`single`（N0～N3）、`dual`（N4）或 `stress`（N5 其餘項目），在同一個新目錄依序各跑一次，最後執行 `check`。可另用 `index` 只看時間軸與同步點。核對失敗會以非零狀態結束。速度與等待門檻另見 [0C-1d 測法](./docs/PHASE_0.md) 和 [實測紀錄](./docs/PHASE_0_RESULTS.md)。
 
 ---
 
@@ -42,7 +56,7 @@
 
 ### 2. 本機 CV 品質輔助、2D 音樂小節故事板與滑動視窗裁切
 - **極速海選室與現場脈絡記憶**：虛擬捲動流暢駕馭 2,000+ 支 4K 素材，以**現場脈絡切片**（`Day 2 · 16:42 · 第 58km · 海拔 420m · 黃金時刻`）取代冰冷檔名；支援單手三態快篩（`P` / `M` / `X`）、本機 pHash **相似連拍自動摺疊（Stack）**、`N` 隨手寫一句**記憶微註記**與 Hover-Skim 即時掃描。
-- **零 API 費專案級本機 CV＋IMU 品質分析（副駕駛不奪權）**：總資料夾匯入僅讀取 Metadata 與切分專案，進入單一獨立活動專案後可手動啟動背景分析（清晰度、光流 Jerk 運鏡平穩度、畫面變化、曝光異常與原音能量；Phase 2 融合 **GoPro / Insta360 / DJI 硬體 IMU 陀螺儀與加速度計遙測**，物理級精準偵測晃動、平滑運鏡、全場景重力歪斜與動作強度，並選配本機 MediaPipe 人臉微笑），可立即海選，結果逐步補上，絕不代剪或自動刪片。
+- **零 API 費專案級本機 CV＋IMU 品質分析（副駕駛不奪權）**：總資料夾匯入僅讀取 Metadata 與切分專案，進入單一獨立活動專案後可手動啟動背景分析（清晰度、光流 Jerk 運鏡平穩度、畫面變化、曝光異常與原音能量；Phase 2 融合 **GoPro / Insta360 / DJI 硬體 IMU 陀螺儀與加速度計遙測**，物理級精準偵測晃動、平滑運鏡、全場景重力歪斜與動作強度，並選配本機 人臉微笑），可立即海選，結果逐步補上，絕不代剪或自動刪片。
 - **2D 音樂小節格線、節奏呼吸與原音特寫**：支援多首背景音樂章節（BPM 切格／固定秒數／Auto-Fit）、`0.5x`～`3x` 伸縮與例外解鎖、**節奏密度迷你條**，以及單卡一鍵**「🌬️ 原音呼吸／配樂自動淡入淡出」**（遇海浪、街頭藝人或人聲時優雅壓低配樂、下格平滑淡回）。
 - **來源長片多處框選（`R` 鍵）與 4px 熱力條滑動裁切**：長影片可在膠捲條＋`4px` 品質熱力條上直接點擊拖拉框選多段精彩畫面，附長度提示與**輕微節拍磁吸**、選好直接拖進故事板，並以**極淡虛線標出已取用區段**防重複；裁切抽屜另具備智慧預設起點、**頭尾進／出點雙畫面預覽**、直向 9:16 選項、**前後鏡接縫上下文試看（±1.5s）**，以及靜態照片三風格（**Ken Burns 微幅縮放**、**黑底畫廊完整定格**、**文青白邊相紙框**＋極簡 Caption）。
 
@@ -52,36 +66,29 @@
 - **外部服務由使用者選用**：送出前預覽各服務實際收到的摘要。私人註記、精確 GPS 與生理資料預設關閉，影片和照片畫面一律不傳送。可全程離線剪輯。
 - **本機音訊微調工具**：自備 MP3 也好用——自動去頭尾靜音平滑重疊接歌、節拍對齊無縫延長小節、微幅變速不變調（±6% 精準壓尾）、跨歌統一 BPM 鎖定，以及高潮 3 秒試聽的本機配樂庫。
 
-### 4. 100% 純本機 PWA、4K60 直出與專業剪輯軟體逃生口
-- **零雲端儲存**：透過 `File System Access API` 直接掛載電腦原始素材資料夾不複製大檔；專案檔（`tempo-project.json`）存於素材資料夾方便隨硬碟備份，快取存於瀏覽器 OPFS。 自動儲存失敗可重試，OPFS 另保留最近 5 份有效快照。清除快取後可從專案檔與原始素材重建。
-- **三套低飽和專業暗色主題**：M1-Core 使用 Obsidian，Phase 2 提供 `Obsidian Studio`、`Nordic Slate`、`Optical Glass` 一鍵切換，搭配 150–240ms 符合時間知覺的流暢動效。
-- **硬體加速直出 4K60 MP4 ＋ 多機色調一致**：預覽與匯出共用 Render Plan 與 WebGL2 Shader 色彩管線處理混合 SDR / HDR（HLG / Dolby Vision），Phase 2 補齊「依機型批次 Look ＋ 單片曝光/色溫/色調微調 ＋ `.cube` LUT」與鄰鏡 A/B 對色，支援批次原音環境音（預設 30%）並串流寫入本機 **4K 60fps 16:9 SDR（Rec.709）MP4**。
-- **專業剪輯逃生口（FCPXML / OTIO 匯出）**：支援一鍵匯出 **`.fcpxml`（Phase 1）** 與 **`.otio`（Phase 2）** 標準時間軸，想做 D-Log 進階調色、上字卡或精細混音時不會被鎖死在瀏覽器，直接成為 **DaVinci Resolve / Final Cut Pro 的最強旅遊粗剪與踩點前端**。
+### 4. 100% 本機 macOS App、4K60 直出與專業剪輯軟體逃生口
+- **零雲端儲存**：透過 macOS 資料夾選擇器 直接掛載電腦原始素材資料夾不複製大檔；專案檔（`tempo-project.json`）存於素材資料夾方便隨硬碟備份，快取存於本機 Caches 目錄。自動儲存失敗可重試，Application Support 另保留最近 5 份有效快照。清除快取後可從專案檔與原始素材重建。
+- **Obsidian Studio** 採低飽和深色工作區，優先使用 macOS 原生控制項。故事板、裁切與預覽等剪輯操作按需要客製化。
+- **硬體加速直出 4K60 MP4 ＋ 多機色調一致**：預覽與匯出共用 Render Plan 與 Metal Shader 色彩管線處理混合 SDR / HDR（HLG / Dolby Vision），Phase 2 補齊「依機型批次 Look ＋ 單片曝光/色溫/色調微調 ＋ `.cube` LUT」與鄰鏡 A/B 對色，支援批次原音環境音（預設 30%）並串流寫入本機 **4K 60fps 16:9 SDR（Rec.709）MP4**。
+- **專業剪輯逃生口（FCPXML / OTIO 匯出）**：支援一鍵匯出 **`.fcpxml`（Phase 1）** 與 **`.otio`（Phase 2）** 標準時間軸，想做 D-Log 進階調色、上字卡或精細混音時可接續到其他工具，直接成為 **DaVinci Resolve / Final Cut Pro 的最強旅遊粗剪與踩點前端**。
 
 ---
 
-## 預計開源技術棧
+## 原生版技術方向
 
-站在成熟開源套件的肩膀上，最小化底層重造輪子成本：
-
-- **框架與 PWA**：React + TypeScript + Vite + `vite-plugin-pwa` + Tailwind CSS
-- **影音與色彩核心**：[`mediabunny`](https://github.com/Vanilagy/mediabunny)（基於 Chrome WebCodecs 硬體加速，支援 `.MP4`/`.MOV`/HEVC/AAC/PCM 與串流輸出）＋ 統一 WebGL2 Shader 管線 ＋ `exifr`（照片 EXIF）
-- **波形、節拍與變速**：`wavesurfer.js` + `web-audio-beat-detector` + `rubberband-web`
-- **旅遊脈絡與時間軸交換**：`@garmin/fitsdk` + GPX/TCX parser + `suncalc` + `ical.js`（規劃）+ Open-Meteo API + 輕量 FCPXML / OTIO Serializer
-- **本機 CV 品質與相機 IMU 遙測**：純 TypeScript 零相依 CV 核心（Laplacian / 光流 Jerk / 亮度 / pHash）＋ Phase 2 `gpmf-extract` / `gopro-telemetry` / `telemetry-parser` (WASM)、選配 `@mediapipe/tasks-vision`、`OpenCV.js`
-- **流暢介面與動效**：`motion`（原 Framer Motion）+ `lucide-react` + `@tanstack/react-virtual` + `@dnd-kit` + `zustand` + `zundo` + `idb-keyval`
-
-> 目標執行環境：**Chrome on macOS**（桌面大螢幕）
+- macOS 原生介面使用 SwiftUI 與 AppKit，首版只支援 Apple Silicon。
+- AVFoundation 與 VideoToolbox 處理影音，預覽與輸出共用 Metal 色彩管線。
+- 先在 M4 Pro 測試。最低支援機型及系統版本待驗證，詳見 [Phase 0 計畫](./docs/PHASE_0.md)。
 
 ---
 
 ## 開發路線圖（Roadmap）
 
-- [x] **規劃定案**：產品規格書（PRD v1.10）、設計系統（v1.1）與 8,000+ 檔真實多機素材格式健檢
-- [ ] **[Phase 0 技術驗證](./docs/PHASE_0.md)**：在 Chrome on macOS 實測 HDR、跨片預載、混合幀率、混音、解碼壓力、MP4 與 FCPXML、專案復原及背景分析。2,000 支 Metadata 掃描 2～4 秒、150～400 支 CV 15～30 秒都是待驗證目標。
+- [x] **原生平台與產品方向確認**：PRD v1.12 與 8,000+ 檔真實多機素材格式健檢
+- [ ] **[Phase 0 技術驗證](./docs/PHASE_0.md)**：在 Apple Silicon Mac 實測 HDR、跨片預載、混合幀率、混音、解碼壓力、MP4 與 FCPXML、專案復原及背景分析。2,000 支 Metadata 掃描 2～4 秒、150～400 支 CV 15～30 秒都是待驗證目標。
 - [ ] **Phase 1 — M1-Core（首支 60 秒短片）**：單主題、原生代理、鍵盤海選、單首本機歌、半格／跨格／Free、滑動裁切、換歌、接縫試看、連播與存檔重開。不依賴 CV。優先直出 4K60 SDR MP4，若受阻則用已驗證的 FCPXML 交由外部軟體完成。
 - [ ] **Phase 1 — M1A（整理、專案級 CV 與海選）**：資料夾掛載、智慧匯入切分獨立專案（含跨品牌 `.FIT/.GPX/.TCX` 與靜態照片 EXIF）、可選的專案級背景 CV、海選室（現場脈絡命名、pHash 相似連拍摺疊、`N` 記憶微註記、照片防干擾開關、**`R` 來源長片多處框選＋節拍磁吸＋已取用虛線標記**）
 - [ ] **Phase 1 — M1B（2D 音樂故事板與滑動裁切）**：2D 音樂小節故事板（節奏密度條、一鍵原音呼吸／配樂自動淡入淡出）、4px 品質熱力條＋頭尾雙畫面預覽＋接縫試看（±1.5s）滑動裁切、三種靜態照片風格＋Caption、無縫循環延長（含無限草稿循環模式）與轉場提示
 - [ ] **Phase 1 — M1C（長片穩定性與雙軌輸出整合驗收）**：雙通道無縫預覽、**本機 4K60 SDR MP4 串流直出 ＋ FCPXML 時間軸逃生口**
-- [ ] **Phase 2（多機調色、IMU 融合、兩階段 AI 配樂與完整體驗）**：兩層多機調色（機型批次 Look ＋ 單片曝光/色溫/Tint 微調 ＋ `.cube` LUT ＋ 鄰鏡 A/B 對照）、**相機 IMU 遙測融合（GoPro GPMF / Insta360 / DJI 陀螺儀與加速度計）**＋本機 CV 選配（MediaPipe 人臉微笑）、iPhone `.HEIC` 解碼與照片焦點／EXIF 與微註記自動 Caption、OTIO 匯出與音軌自動 Bake、節奏呼吸模板、**兩階段 AI 配樂導演（30–45s 草稿循環 → 依確認的旅程摘要升級正式曲、試聽與校正）**、`rubberband-web` 微幅變速、本機配樂庫、**Strava API（跨手錶萬用同步）＋ Garmin Personal API**、路線連動篩片、三主題 PWA 打包
+- [ ] **Phase 2（多機調色、IMU 融合、兩階段 AI 配樂與完整體驗）**：兩層多機調色（機型批次 Look ＋ 單片曝光/色溫/Tint 微調 ＋ `.cube` LUT ＋ 鄰鏡 A/B 對照）、**相機 IMU 遙測融合（GoPro GPMF / Insta360 / DJI 陀螺儀與加速度計）**＋本機 CV 選配（人臉微笑）、iPhone `.HEIC` 解碼與照片焦點／EXIF 與微註記自動 Caption、OTIO 匯出與音軌自動 Bake、節奏呼吸模板、**兩階段 AI 配樂導演（30–45s 草稿循環 → 依確認的旅程摘要升級正式曲、試聽與校正）**、微幅變速不變調、本機配樂庫、**Strava API（跨手錶萬用同步）＋ Garmin Personal API**、路線連動篩片、macOS App 打包
 - [ ] **Phase 3（完整旅遊脈絡與極簡旅程資訊卡）**：統一旅遊脈絡擴充（Google Maps 時間軸 JSON ＋ Flighty／住宿 `.ics`）、極簡章節地名／路線／航班資訊卡（堅持「人為導演 × 隱形 AI 協作」，不做 AI 視覺讀畫面或代剪）

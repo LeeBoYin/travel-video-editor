@@ -1,17 +1,9 @@
-# Dependencies
-node_modules/
-
-# Build outputs
-dist/
-dist-ssr/
+# Local settings
 *.local
 
 # Logs
 logs/
 *.log
-npm-debug.log*
-pnpm-debug.log*
-yarn-debug.log*
 
 # Editor & OS
 .DS_Store
@@ -37,3 +29,6 @@ tempo-project.json
 .env
 .env.*
 !.env.example
+
+# Swift Package Manager
+/native/MediaLab/.build/

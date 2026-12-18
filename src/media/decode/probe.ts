@@ -1,7 +1,7 @@
 import { AudioSampleSink, BlobSource, EncodedPacketSink, Input, MP4, QTFF, VideoSampleSink, type VideoSample } from 'mediabunny'
 import { shootingTime } from '../import/catalog'
 
-function open(file: File) {
+export function open(file: File) {
   return new Input({ formats: [MP4, QTFF], source: new BlobSource(file) })
 }
 

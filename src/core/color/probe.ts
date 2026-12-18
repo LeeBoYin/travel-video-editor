@@ -1,10 +1,11 @@
-// Read only the first row of a small native-format copy. Never request RGBA conversion.
-export function nativeRow(format: string | null, bytes: Uint8Array, layout: PlaneLayout[], width: number) {
+// Read only the selected row of a small native-format copy. Never request RGBA conversion.
+export function nativeRow(format: string | null, bytes: Uint8Array, layout: PlaneLayout[], width: number, y = 0) {
   if (!['NV12','I420','I420P10'].includes(format ?? '')) return null
   const ten = format === 'I420P10'
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const get = (i: number, x: number) => {
-    const offset = layout[i]!.offset!
+    const plane = layout[i]!
+    const offset = plane.offset! + plane.stride! * (i === 0 ? y : Math.floor(y/2))
     return ten ? view.getUint16(offset + x*2, true) : bytes[offset+x]!
   }
   return Array.from({ length: width }, (_, x) => {
@@ -21,4 +22,19 @@ export function summarize(row: number[][]) {
     return { x, values: row[x]! }
   })
   return { points, levels: new Set(first).size, min: Math.min(...first), max: Math.max(...first) }
+}
+
+// Distinct chroma patterns expose swapped channels and incorrect 4:2:0 indexing.
+export function controlRow() {
+  return Array.from({ length: 1024 }, (_, x) =>
+    [Math.min(940, x + 64), x >> 1, 1023 - (x >> 1)])
+}
+
+export function compareReadback(row: number[][], pixels: Float32Array) {
+  if (pixels.length !== row.length * 4) throw new RangeError()
+  const differences = [0, 0, 0]
+  row.forEach((values, x) => values.forEach((v, c) => {
+    if (pixels[x*4+c] !== v) differences[c]!++
+  }))
+  return { differences, exact: differences.every(count => count === 0) }
 }

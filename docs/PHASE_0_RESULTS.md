@@ -138,3 +138,22 @@ Chrome 另以本機 File 模擬目錄選取，經 Lab 配對後取每組代理�
 - 實片 8 支 10-bit（6 HLG、2 SDR）與兩支 10-bit 合成片的 VideoFrame.format 皆為 null，原生列讀取在 allocationSize 或 copyTo 階段回報 NotSupportedError。無法分離解碼和上傳損失，也尚未證明可直接取得 10-bit YUV。
 - 實片 17 支 8-bit 均為 NV12。9 支 Limited 各九點 Y 與 FFmpeg 相同。8 支 Full（含三組原檔與代理）皆轉為 Limited，72 點與範圍換算的最大絕對差約 0.506 個碼值。不可直接沿用檔案的 Full 標籤解讀這些 NV12，已展開的 RGB 也不可重複展開。
 - 僅測首幀輸入與直通 Shader。未做替代上傳、完整色差、方向構圖、代理畫面對齊、MP4 往返或效能判定。T01 尚未通過。
+
+## 0C-1b　2026-12-18 高精度輸入（C1a）
+
+**整數紋理對照通過。受測 Chrome 的三種 WebCodecs 偏好都無法取得 10-bit HEVC 原生 YUV，暫停 0C-2。** 仍無法判定 0C-1 在哪一步降階。T01 尚未通過。
+
+- macOS 27.0（26A428）、M4 Pro、Headless Chrome 159、ANGLE Metal，實際解碼器未知。正式建置 9d922f7-dirty，本機 File 模擬資料夾選取。批次 d9fbb57a（合成）、6ac6831b（實片）。匿名報告與核對摘要在本機 logs/0c-1b/，未納入 Git。
+- 4 支合成片首幀，18 支原檔與 7 支代理各首幀及中段，共 54 測點，各三輪、三種偏好。486 次設定檢查，360 次支援且解碼 PTS 全部符合來源。FFmpeg 核對 54/54 個參考時間。實片 M1、M2 的 Lab 首幀為 265、229 ticks（90 kHz），FFmpeg 為 0，與 0B 的 Edit List 時間原點差一致。
+- 162/162 次獨立控制列逐點完全一致，保留 877 階。四支合成片 FFmpeg 原生 YUV 整列符合公式。以下數字按每種偏好分列，含重跑。
+
+| 偏好 | 10-bit HEVC（2 合成＋8 實片） | 8-bit（2 合成＋17 實片） |
+|---|---|---|
+| no-preference | 54/54 解碼後 format 為 null | 108/108 可讀 NV12 |
+| prefer-hardware | 54/54 解碼後 format 為 null | 108/108 可讀 NV12 |
+| prefer-software | 54/54 設定不支援 | 36 次 AVC 可讀 I420，72 次 HEVC 設定不支援 |
+
+- 10-bit 的 108 次解碼均在 allocationSize 回報 NotSupportedError，未進入 copyTo。原生碼值、實片色差及 10-bit 解碼後上傳均未測。不能據此推論其他瀏覽器或其他解碼器的行為。
+- 8-bit 可讀的 252 次 CPU → GPU 全列完全一致。同測點、同偏好三輪 SHA-256 一致，兩種 NV12 偏好也相同。以每點每格式取一輪，19 列 Limited NV12、12 列 I420 的 YUV 全列與 FFmpeg 一致。Full 合成片的 NV12 仍只有 220 階。
+- 17 列 Full → NV12（含合成）取 153 點，相對 Y = 16 + 219 × Y原 / 255、C = 128 + 224 × (C原 − 128) / 255 的 Y、U、V 最大絕對差分別為 0.506、3.122、1.824 碼。色度有額外差異，保留觀察，不放寬容差。
+- 混合樣本解碼耗時中位數 18.5 ms（360 次，含讀取封包），單列 copy 1.1 ms、提交上傳 0 ms（252 次，受計時解析度限制）。未量測整幀吞吐或 4K60 連播。27 項單元測試與正式建置通過。

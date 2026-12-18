@@ -1,6 +1,6 @@
 # Phase 0 技術驗證計畫
 
-依據 [PRD v1.10](./PRD.md) §5、§7、§8 與 [Design System v1.1](./DESIGN_SYSTEM.md) §4。**狀態：已完成 [0A 與 0B 真機樣本驗證紀錄](./PHASE_0_RESULTS.md)。0B 已收尾，七組代理皆自動配對。DJI 的 M11 與長片代理有一幀偏移，精確取幀固定讀原檔。** 0C-1 已完成輸入探測，10-bit 直接上傳未保留灰階精度，輸入路徑待決。本文列的是測試方法與判定標準，影音效能數字都待驗證。
+依據 [PRD v1.10](./PRD.md) §5、§7、§8 與 [Design System v1.1](./DESIGN_SYSTEM.md) §4。**狀態：已完成 [0A 與 0B 真機樣本驗證紀錄](./PHASE_0_RESULTS.md)。0B 已收尾，七組代理皆自動配對。DJI 的 M11 與長片代理有一幀偏移，精確取幀固定讀原檔。** 0C-1 已完成輸入探測，10-bit 直接上傳未保留灰階精度，0C-1b 的 R16UI 對照通過，三種 WebCodecs 偏好均未取得可讀的 10-bit HEVC YUV。替代輸入路徑待決。本文列的是測試方法與判定標準，影音效能數字都待驗證。
 
 要回答的問題是，Chrome on macOS 能否讓使用者用真實四機素材剪完第一支短片，並優先在本機輸出 4K60 SDR MP4？若直出受阻，哪一條 FCPXML 路徑已實際剪完並輸出？
 
@@ -58,6 +58,14 @@ P0、P1 表示執行順序。是否能進 M1-Core 依 §4 判定。
 2. 正式建置 Lab 掛載該目錄，再分批掛載實片。選擇原檔或代理，指定相對秒數 0，按「檢查輸入」三次。每批換目錄前下載匿名報告。比較封包與解碼 PTS、軌道與影格標籤、原生 YUV 和兩個紋理的 RGB。原生讀取不可用時保留錯誤。
 3. 取旋轉前可見區域中央的偶數列，整列計算第一通道相異值數量，另存九個等距點。直接上傳設 UNPACK_COLORSPACE_CONVERSION_WEBGL 為 NONE，使用 texelFetch 直通 Shader，關閉抖色。確認報告是 RGBA32F 讀回，8-bit 讀回無法判定 10-bit 精度。
 4. 僅用中性灰階檢查階數是否保留。實片 Y 和 R 不能直接比較。Full 轉 Limited 另驗證 Y 是否接近 16 + 219 × Y原始 / 255。若原生影格不可讀，不能定位解碼與上傳各自的損失。此步不驗收 tone mapping。
+
+#### 0C-1b　高精度輸入驗證（C1a）
+
+1. 沿用 0C-1 的四支合成片與實片，正式建置後分批掛載。按「檢查高精度輸入」，合成片測 0 秒，原檔與代理各測 0 秒和所選檔案 duration / 2。每點跑三輪，換目錄前下載匿名報告。
+2. 每輪以獨立的 1024 像素控制列測 GPU。Y = min(940, x + 64)，U = floor(x / 2)，V = 1023 − U。以三張 R16UI 按 4:2:0 原生列寬上傳，usampler2D 以 texelFetch 取整數，RGBA32F 讀回。Y 須保留 877 階，三通道逐點完全一致。控制列的 levels 是 CPU 輸入階數，須搭配 exact 判定。
+3. mediabunny 取得目標封包與解碼設定。依次測 VideoDecoder 的 no-preference、prefer-hardware、prefer-software。記錄支援、從前一關鍵幀到目標封包的解碼與 flush、同 PTS 影格的格式及色彩描述。偏好不代表實際解碼器。分開記錄 allocationSize 與 copyTo 的失敗，禁止回退 RGBA。
+4. 可讀時取與 0C-1 相同的可見中央偶數列，按 plane layout 讀 YUV，再走同一整數上傳。逐點比對 CPU 與 GPU。三輪比對列摘要（逐像素 Y、U、V 各為 little-endian uint16 的 SHA-256）。decodeMs 含設定及封包讀取，copyMs 僅計單列，uploadMs 為提交時間，均不作播放門檻。
+5. FFmpeg 關閉自動旋轉，保留解碼像素格式，用 showinfo 確認 time base 及 PTS。跨工具以各自首幀為零點，保留原始時間。合成片整列比對 0C-1 公式及中性色度，10-bit 須逐碼一致且保留 877 階。實片九點逐通道比對，列出誤差，未取得原生值列未測。8-bit Full 轉 Limited 另列範圍換算誤差。沒有可讀 10-bit 路徑時暫停 0C-2，另議純 Web 替代方案。
 
 ### T02　跨片播放與接縫
 

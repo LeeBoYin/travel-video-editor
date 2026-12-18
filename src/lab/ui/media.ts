@@ -1,3 +1,4 @@
+import { precision } from '../cases/precision'
 import { t01 } from '../cases/t01'
 import { inspect, decode, type Metadata, type Position } from '../../media/decode/probe'
 import { isProxy, matchProxy, resolveSource, supported, walk, type Entry } from '../../media/import/catalog'
@@ -171,6 +172,37 @@ el('upload').onclick = async () => {
     ].join('\n')
   } catch (e) {
     const error = e instanceof RangeError ? '超出片長' : '解碼或 WebGL2 探測失敗'
+    reports.push({ ...run, error })
+    out.textContent = error
+  } finally { busy(false) }
+}
+
+el('precision').onclick = async () => {
+  const { clip, original } = selected()
+  const out = el('upload-result')
+  if (!clip.meta) { out.textContent = '無法解析此檔案'; return }
+  const seconds = el<HTMLInputElement>('second').valueAsNumber
+  const run = { caseId:'0C-1b', id:clip.id, originalId:original.id, seconds, runId:crypto.randomUUID() }
+  busy(true)
+  out.textContent = '檢查中…'
+  try {
+    const report = await precision(clip.file, clip.meta, seconds)
+    reports.push({ ...run, ...report })
+    const { control } = report
+    out.textContent = [
+      clip.id + ' · PTS ' + report.pts + ' / ' + report.scale,
+      'R16UI 對照組 · ' + ('error' in control ? control.error : control.exact ? '逐點一致' : '讀回不符'),
+      ...report.attempts.map(a => {
+        const d = a.data
+        const label = a.hardwareAcceleration + ' · '
+        if (!d) return label + (a.supported === false ? '不支援' : a.stage + ' ' + (a.error ?? ''))
+        if ('error' in d) return label + d.stage + ' ' + d.error
+        return label + d.format + ' · Y 階數 ' + d.native.levels +
+          ('error' in d.gpu ? ' · ' + d.gpu.error : d.gpu.exact ? ' · GPU 一致' : ' · GPU 不符')
+      }),
+    ].join('\n')
+  } catch (e) {
+    const error = e instanceof RangeError ? '超出片長' : '無法取得解碼設定或封包'
     reports.push({ ...run, error })
     out.textContent = error
   } finally { busy(false) }

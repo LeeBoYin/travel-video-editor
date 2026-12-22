@@ -35,3 +35,6 @@ tempo-project.json
 
 # Personal review notes
 /docs/review/
+
+# Private questionnaire responses
+/docs/feedback/

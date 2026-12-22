@@ -10,6 +10,7 @@ struct ContentView: View {
         case timeline
     }
 
+    @State private var effects = RenderPlan.Effects()
     @State private var soundtrack = Soundtrack()
     @State private var mode = Mode.comparison
     @State private var trims: [URL: SlipTrim] = [:]
@@ -58,10 +59,12 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 220, ideal: 290)
         } detail: {
             if mode == .editTrial, let folder, let trialSelection {
-                TrialPreviewView(folder: folder, selection: trialSelection, trim: $trims[trialSelection.file.url])
+                let sequence = selection.contains(trialSelection.file) ? selectedFiles : files
+                TrialPreviewView(folder: folder, selection: trialSelection, trim: $trims[trialSelection.file.url],
+                                 sequence: sequence, trims: trims, soundtrack: $soundtrack, effects: $effects)
                     .id(trialSelection.file)
             } else if mode == .timeline, let folder, !selectedFiles.isEmpty {
-                TimelineView(folder: folder, files: selectedFiles, trims: trims, soundtrack: $soundtrack)
+                TimelineView(folder: folder, files: selectedFiles, trims: trims, soundtrack: $soundtrack, effects: $effects)
                     .id(ComparisonView.Request(folder: folder, files: selectedFiles))
             } else if mode == .comparison, let folder, !selectedFiles.isEmpty {
                 ComparisonView(folder: folder, files: selectedFiles)
@@ -91,6 +94,7 @@ struct ContentView: View {
             case let .success(url):
                 selection = []
                 trims.removeAll()
+                effects = RenderPlan.Effects()
                 soundtrack = Soundtrack()
                 trialSelection = nil
                 files = []

@@ -70,6 +70,11 @@ struct TrialPreviewView: View {
     let folder: URL
     let selection: TrialSelection
     @Binding var trim: SlipTrim?
+    let sequence: [MediaFile]
+    let trims: [URL: SlipTrim]
+    @Binding var soundtrack: Soundtrack
+    @Binding var effects: RenderPlan.Effects
+    @State private var showingCut = false
     @State private var editing = false
 
     @State private var preview = SourcePreview(surface: .preview)
@@ -82,7 +87,17 @@ struct TrialPreviewView: View {
                     .font(.headline)
                     .textSelection(.enabled)
 
+                HStack {
+                    Button("接縫試看 C") { showingCut = true }
+                        .keyboardShortcut("c", modifiers: [])
+                    Text("依清單順序 · 共 \(sequence.count) 段").foregroundStyle(.secondary)
+                }
                 if editing, let current = trim {
+                    if effects.dissolveFrames > 0 {
+                        let need = effects.dissolveFrames / 2
+                        Text("交叉淡化每側需 \(need) 格 · 前餘 \(current.startFrame) 格，後餘 \(current.maxStartFrame - current.startFrame) 格")
+                            .font(.caption)
+                    }
                     SlipEditor(folder: folder, file: selection.file.url, trim: current) {
                         trim = $0
                     }
@@ -107,6 +122,13 @@ struct TrialPreviewView: View {
             }
             .monospacedDigit()
             .padding(16)
+        }
+        .sheet(isPresented: $showingCut) {
+            VStack {
+                TimelineView(folder: folder, files: sequence, trims: trims, soundtrack: $soundtrack,
+                             effects: $effects, initialPreview: sequence.firstIndex(of: selection.file))
+                Button("回到試剪") { showingCut = false }.keyboardShortcut(.cancelAction)
+            }.padding(.bottom).frame(minWidth: 660, minHeight: 560)
         }
         .onAppear {
             preview.select(SourcePreviewReader(folder: folder, file: selection.file.url, imageLimit: 1920),

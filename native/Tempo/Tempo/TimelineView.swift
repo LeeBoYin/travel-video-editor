@@ -6,6 +6,14 @@ struct TimelineView: View {
     let files: [MediaFile]
     let trims: [URL: SlipTrim]
     @Binding var soundtrack: Soundtrack
+    @Binding var effects: RenderPlan.Effects
+    var initialPreview: Int? = nil
+
+    private struct Request: Hashable {
+        let music: URL?
+        let effects: RenderPlan.Effects
+    }
+
     @State private var playback = TimelinePlayback()
     @State private var importing = false
     @State private var importError: String?
@@ -22,6 +30,15 @@ struct TimelineView: View {
                     Text("未加入配樂").foregroundStyle(.secondary)
                 }
             }
+            HStack {
+                Picker("接縫", selection: $effects.dissolveFrames) {
+                    Text("硬切").tag(Int64(0))
+                    Text("交叉淡化 0.3 秒").tag(Int64(18))
+                    Text("交叉淡化 0.5 秒").tag(Int64(30))
+                }.fixedSize()
+                Toggle("片頭淡入", isOn: $effects.fadeIn)
+                Toggle("片尾淡出", isOn: $effects.fadeOut)
+            }
             if let importError { Text(importError).foregroundStyle(.orange) }
             if let error = playback.error {
                 ContentUnavailableView("無法連播", systemImage: "exclamationmark.triangle",
@@ -30,6 +47,7 @@ struct TimelineView: View {
                 Color.black.overlay { PlayerSurface(player: playback.player) }
                     .frame(minHeight: 120)
                 transport(plan)
+                previewControls(plan)
                 HStack(spacing: 20) {
                     volume("原音", $soundtrack.original)
                     volume("配樂", $soundtrack.music).disabled(soundtrack.url == nil)
@@ -47,9 +65,11 @@ struct TimelineView: View {
                 importError = nil
             } catch { importError = error.localizedDescription }
         }
-        .task(id: soundtrack.url) {
+        .task(id: Request(music: soundtrack.url, effects: effects)) {
             scrub = nil
-            await playback.load(folder: folder, files: files, trims: trims, soundtrack: soundtrack)
+            await playback.load(folder: folder, files: files, trims: trims, soundtrack: soundtrack,
+                                effects: effects, initialPreview: initialPreview)
+            if !Task.isCancelled { playback.updateMix(soundtrack) }
         }
         .onChange(of: soundtrack) { old, new in
             if old.url == new.url { playback.updateMix(new) }
@@ -87,6 +107,35 @@ struct TimelineView: View {
             Text("第 \(frame + 1) / \(plan.frameCount) 格").monospacedDigit()
         }
         .font(.callout)
+    }
+
+    @ViewBuilder
+    private func previewControls(_ plan: RenderPlan) -> some View {
+        let index = playback.targetIndex
+        HStack {
+            Picker("試看", selection: Binding(get: { index }, set: {
+                playback.seek(plan.segments[$0].outputFrames.lowerBound)
+            })) {
+                ForEach(files.indices, id: \.self) { i in
+                    Text("第 \(i + 1) 段").tag(i)
+                }
+            }.fixedSize()
+            Button("接縫試看 C") { playback.preview(playback.targetIndex) }
+                .keyboardShortcut("c", modifiers: [])
+            Button("只看下一切點") { playback.preview(playback.targetIndex, focused: true) }
+                .disabled(index + 1 == files.count)
+            if playback.previewRange != nil {
+                Button("回到連播") { playback.seek(playback.frame) }
+            }
+        }
+        .disabled(scrub != nil)
+        if effects.dissolveFrames > 0, plan.dissolveCuts.count < files.count - 1 {
+            let skipped = plan.segments.dropLast().enumerated().compactMap { i, segment in
+                plan.dissolveCuts[segment.outputFrames.upperBound] == nil ? String(i + 1) : nil
+            }
+            Text("第 \(skipped.joined(separator: "、")) 段後改為硬切。請縮短轉場或在試剪保留前後各 \(effects.dissolveFrames / 2) 格，並確認片長足夠。")
+                .foregroundStyle(.orange).font(.caption)
+        }
     }
 
     private func volume(_ name: String, _ value: Binding<Float>) -> some View {

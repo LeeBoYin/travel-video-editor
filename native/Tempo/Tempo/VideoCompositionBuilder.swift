@@ -109,31 +109,53 @@ enum VideoCompositionBuilder {
 
     static func build(plan: RenderPlan, sources: [RenderPlan.SourceID: OriginalVideo],
                       into composition: AVMutableComposition) throws -> Result {
-        guard let track = composition.addMutableTrack(withMediaType: .video,
-                                                      preferredTrackID: kCMPersistentTrackID_Invalid) else {
-            throw BuildError.cannotCreateVideoTrack
+        let tracks = try (0..<(plan.dissolveCuts.isEmpty ? 1 : 2)).map { _ in
+            guard let track = composition.addMutableTrack(withMediaType: .video,
+                                                          preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                throw BuildError.cannotCreateVideoTrack
+            }
+            track.naturalTimeScale = RenderPlan.framesPerSecond
+            return track
         }
-        track.naturalTimeScale = RenderPlan.framesPerSecond
-
-        let instructions = try plan.segments.map { segment in
+        let shots = try plan.segments.indices.map { index in
             try Task.checkCancellation()
+            let segment = plan.videoSegment(at: index)
             guard let source = sources[segment.sourceID] else {
                 throw BuildError.missingSource(segment.sourceID)
             }
             guard source.playableTimeRanges.contains(where: { $0.containsTimeRange(segment.sourcePlaybackRange) }) else {
                 throw BuildError.rangeOutsideSource(segment.sourceID)
             }
+            let track = tracks[index % tracks.count]
+            try track.insertTimeRange(segment.sourcePlaybackRange, of: source.track, at: segment.outputRange.start)
+            let bounds = CGRect(origin: .zero, size: source.geometry.naturalSize).applying(segment.transform)
+            return Shot(track: track, segment: segment, bounds: bounds)
+        }
 
-            let outputRange = segment.outputRange
-            try track.insertTimeRange(segment.sourcePlaybackRange, of: source.track, at: outputRange.start)
-
-            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
-            layer.setTransform(segment.transform, at: outputRange.start)
-            let instruction = AVMutableVideoCompositionInstruction()
-            instruction.timeRange = outputRange
-            instruction.backgroundColor = CGColor(gray: 0, alpha: 1)
-            instruction.layerInstructions = [layer]
-            return instruction
+        var instructions: [AVMutableVideoCompositionInstruction] = []
+        var cursor: CMTime = .zero
+        for (index, shot) in shots.enumerated() {
+            let end = shot.segment.outputRange.end
+            let next = index + 1 < shots.count ? shots[index + 1] : nil
+            let soloEnd = next?.segment.outputRange.start ?? end
+            if cursor < soloEnd {
+                let range = CMTimeRange(start: cursor, end: soloEnd)
+                let layer = shot.layer(at: cursor)
+                if index == 0, plan.fadeInFrames > 0 {
+                    layer.setOpacityRamp(fromStartOpacity: 0, toEndOpacity: 1,
+                                         timeRange: .init(start: .zero, duration: RenderPlan.time(atFrame: plan.fadeInFrames)))
+                }
+                if next == nil, plan.fadeOutFrames > 0 {
+                    let start = RenderPlan.time(atFrame: plan.frameCount - plan.fadeOutFrames)
+                    layer.setOpacityRamp(fromStartOpacity: 1, toEndOpacity: 0, timeRange: .init(start: start, end: end))
+                }
+                instructions.append(instruction(range, layers: [layer]))
+            }
+            if let next, soloEnd < end {
+                let range = CMTimeRange(start: soloEnd, end: end)
+                instructions.append(instruction(range, layers: dissolve(from: shot, to: next, over: range)))
+            }
+            cursor = end
         }
         guard composition.duration == plan.duration else { throw BuildError.unexpectedDuration }
 
@@ -146,5 +168,61 @@ enum VideoCompositionBuilder {
         video.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         video.instructions = instructions
         return Result(composition: composition, videoComposition: video)
+    }
+
+    private struct Shot {
+        let track: AVCompositionTrack
+        let segment: RenderPlan.Segment
+        let bounds: CGRect
+
+        func layer(at time: CMTime, crop: CGRect? = nil) -> AVMutableVideoCompositionLayerInstruction {
+            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+            layer.setTransform(segment.transform, at: time)
+            if let crop {
+                layer.setCropRectangle(crop.applying(segment.transform.inverted()), at: time)
+            }
+            return layer
+        }
+    }
+
+    private static func instruction(_ range: CMTimeRange, layers: [AVVideoCompositionLayerInstruction])
+        -> AVMutableVideoCompositionInstruction {
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = range
+        instruction.backgroundColor = CGColor(gray: 0, alpha: 1)
+        instruction.layerInstructions = layers
+        return instruction
+    }
+
+    /// Source-over already attenuates the rear image under the front layer.
+    /// Only exposed strips outside the front image need their own opacity ramp.
+    private static func dissolve(from outgoing: Shot, to incoming: Shot, over range: CMTimeRange)
+        -> [AVVideoCompositionLayerInstruction] {
+        let fadeIn = incoming.bounds.contains(outgoing.bounds)
+        let front = fadeIn ? incoming : outgoing
+        let rear = fadeIn ? outgoing : incoming
+        let top = front.layer(at: range.start)
+        top.setOpacityRamp(fromStartOpacity: fadeIn ? 0 : 1, toEndOpacity: fadeIn ? 1 : 0, timeRange: range)
+        let common = rear.bounds.intersection(front.bounds)
+        if common == rear.bounds { return [top, rear.layer(at: range.start)] }
+
+        var layers = [top, rear.layer(at: range.start, crop: common)]
+        var remainder = rear.bounds
+        for edge in [CGRectEdge.minXEdge, .maxXEdge, .minYEdge, .maxYEdge] {
+            let amount: CGFloat
+            switch edge {
+            case .minXEdge: amount = common.minX - remainder.minX
+            case .maxXEdge: amount = remainder.maxX - common.maxX
+            case .minYEdge: amount = common.minY - remainder.minY
+            case .maxYEdge: amount = remainder.maxY - common.maxY
+            }
+            guard amount > 0 else { continue }
+            let (strip, rest) = remainder.divided(atDistance: amount, from: edge)
+            remainder = rest
+            let layer = rear.layer(at: range.start, crop: strip)
+            layer.setOpacityRamp(fromStartOpacity: 0, toEndOpacity: 1, timeRange: range)
+            layers.append(layer)
+        }
+        return layers
     }
 }

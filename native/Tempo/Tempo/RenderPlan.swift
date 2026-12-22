@@ -42,6 +42,14 @@ struct RenderPlan {
 
         /// The difference between two quantized absolute output boundaries.
         let frameCount: Int64
+        /// A contiguous span of source media, including available handles.
+        var playableRange: CMTimeRange? = nil
+    }
+
+    struct Effects: Hashable {
+        var dissolveFrames: Int64 = 0
+        var fadeIn = false
+        var fadeOut = false
     }
 
     struct Segment {
@@ -70,10 +78,14 @@ struct RenderPlan {
     }
 
     let segments: [Segment]
+    /// Only picture edits use handles. Audio and navigation keep the original cuts.
+    let dissolveCuts: [Int64: Int64]
+    let fadeInFrames: Int64
+    let fadeOutFrames: Int64
     let frameCount: Int64
     var duration: CMTime { Self.time(atFrame: frameCount) }
 
-    init(clips: [Clip]) throws {
+    init(clips: [Clip], effects: Effects = .init()) throws {
         guard !clips.isEmpty else { throw PlanError.empty }
         var startFrame: Int64 = 0
         segments = try clips.map { clip in
@@ -99,6 +111,51 @@ struct RenderPlan {
             return segment
         }
         frameCount = startFrame
+        var cuts: [Int64: Int64] = [:]
+        let length = effects.dissolveFrames
+        if (18...90).contains(length) {
+            let before = length / 2
+            let after = length - before
+            var previousEnd: Int64 = 0
+            for i in 1..<segments.count {
+                let left = segments[i - 1], right = segments[i]
+                let cut = right.outputFrames.lowerBound
+                // Keep the earlier dissolve when a short shot cannot fit both.
+                guard cut - before >= max(previousEnd, left.outputFrames.lowerBound),
+                      right.outputFrames.upperBound - cut >= after,
+                      let outgoing = clips[i - 1].playableRange,
+                      let incoming = clips[i].playableRange else { continue }
+                let end = left.sourcePlaybackRange.end + Self.time(atFrame: after)
+                let start = right.sourcePlaybackRange.start - Self.time(atFrame: before)
+                guard start.isNumeric, end.isNumeric, !start.hasBeenRounded, !end.hasBeenRounded,
+                      outgoing.containsTimeRange(left.sourcePlaybackRange), end <= outgoing.end,
+                      incoming.containsTimeRange(right.sourcePlaybackRange), start >= incoming.start else { continue }
+                cuts[cut] = length
+                previousEnd = cut + after
+            }
+        }
+        dissolveCuts = cuts
+        let firstEnd = segments[0].outputFrames.upperBound
+        let lastStart = segments[segments.count - 1].outputFrames.lowerBound
+        let lastOverlap = cuts[lastStart] ?? 0
+        let opening = firstEnd - (cuts[firstEnd] ?? 0) / 2
+        let closing = frameCount - lastStart - (lastOverlap - lastOverlap / 2)
+        let split = segments.count == 1 && effects.fadeIn && effects.fadeOut
+        fadeInFrames = effects.fadeIn ? min(30, split ? frameCount / 2 : opening) : 0
+        fadeOutFrames = effects.fadeOut ? min(30, split ? frameCount - fadeInFrames : closing) : 0
+    }
+
+    func videoSegment(at index: Int) -> Segment {
+        let base = segments[index]
+        let frames = base.outputFrames
+        let head = (dissolveCuts[frames.lowerBound] ?? 0) / 2
+        let next = dissolveCuts[frames.upperBound] ?? 0
+        let tail = next - next / 2
+        let expanded = (frames.lowerBound - head)..<(frames.upperBound + tail)
+        let range = CMTimeRange(start: base.sourcePlaybackRange.start - Self.time(atFrame: head),
+                                duration: Self.time(atFrame: expanded.upperBound - expanded.lowerBound))
+        return Segment(sourceID: base.sourceID, sourcePlaybackRange: range,
+                       outputFrames: expanded, transform: base.transform)
     }
 
     static func time(atFrame frame: Int64) -> CMTime {

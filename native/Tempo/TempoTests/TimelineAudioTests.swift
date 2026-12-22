@@ -60,6 +60,34 @@ final class TimelineAudioTests: XCTestCase {
         }
     }
 
+    func testVideoEffectsPreserveMusicAndOriginalAudioTiming() async throws {
+        let url = try writePCM()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = try await pcmSource(url)
+        let clipDuration = RenderPlan.time(atFrame: 30)
+        let sourceStarts = [RenderPlan.time(atFrame: 10), RenderPlan.time(atFrame: 20)]
+        let playable = CMTimeRange(start: .zero, duration: RenderPlan.time(atFrame: 60))
+        let plan = try RenderPlan(clips: sourceStarts.map { start in
+            .init(sourceID: "pcm", sourcePlaybackRange: .init(start: start, duration: clipDuration),
+                  geometry: source.geometry, frameCount: 30, playableRange: playable)
+        }, effects: .init(dissolveFrames: 19, fadeIn: true, fadeOut: true))
+        XCTAssertEqual(plan.dissolveCuts, [30: 19])
+
+        let composition = AVMutableComposition()
+        let result = try await TimelineAudio.build(composition: composition, plan: plan,
+                                                   sources: ["pcm": source], music: url)
+        let audio = try await composition.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(audio.count, 2)
+        let original = try await XCTUnwrap(audio.first).load(.segments).filter { !$0.isEmpty }
+        let song = try await XCTUnwrap(audio.last).load(.segments).filter { !$0.isEmpty }
+        XCTAssertEqual(original.map(\.timeMapping.source.start), sourceStarts)
+        XCTAssertEqual(original.map(\.timeMapping.target.start), [.zero, clipDuration])
+        XCTAssertEqual(original.map(\.timeMapping.target.duration), [clipDuration, clipDuration])
+        XCTAssertEqual(song.map(\.timeMapping.target), [CMTimeRange(start: .zero, duration: plan.duration)])
+        XCTAssertEqual(result.mix(original: 0.3, music: 0.8).inputParameters.map(\.trackID),
+                       audio.map(\.trackID))
+    }
+
     private func pcmSource(_ url: URL) async throws -> OriginalVideo {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .audio)

@@ -18,14 +18,15 @@ struct Timeline {
         guard let span = ranges.max(by: { $0.duration < $1.duration }),
               let capacity = RenderPlan.wholeFrames(inSourceDuration: span.duration),
               let window = trim ?? SlipTrim(playableRange: span, frameCount: min(120, capacity)),
-              ranges.contains(where: { $0.containsTimeRange(window.sourceRange) }) else {
+              let playable = ranges.first(where: { $0.containsTimeRange(window.sourceRange) }) else {
             throw VideoCompositionBuilder.BuildError.rangeOutsideSource(file.relativePath)
         }
         return .init(sourceID: file.relativePath, sourcePlaybackRange: window.sourceRange,
-                     geometry: geometry, frameCount: window.frameCount)
+                     geometry: geometry, frameCount: window.frameCount, playableRange: playable)
     }
 
-    static func build(files: [MediaFile], trims: [URL: SlipTrim], music: URL?) async throws -> Timeline {
+    static func build(files: [MediaFile], trims: [URL: SlipTrim], music: URL?,
+                      effects: RenderPlan.Effects = .init()) async throws -> Timeline {
         var sources: [RenderPlan.SourceID: OriginalVideo] = [:]
         var clips: [RenderPlan.Clip] = []
         for file in files {
@@ -35,7 +36,7 @@ struct Timeline {
             clips.append(try clip(file: file, geometry: source.geometry,
                                   ranges: source.playableTimeRanges, trim: trims[file.url]))
         }
-        let plan = try RenderPlan(clips: clips)
+        let plan = try RenderPlan(clips: clips, effects: effects)
         let composition = AVMutableComposition()
         let video = try VideoCompositionBuilder.build(plan: plan, sources: sources, into: composition)
         let audio = try await TimelineAudio.build(composition: composition, plan: plan,
@@ -44,6 +45,21 @@ struct Timeline {
             throw VideoCompositionBuilder.BuildError.unexpectedDuration
         }
         return Timeline(plan: plan, video: video, audio: audio)
+    }
+}
+
+extension RenderPlan {
+    /// Half-open, absolute timeline frames. Do not borrow from a second neighbor.
+    func previewFrames(around index: Int, focused: Bool = false) -> Range<Int64>? {
+        guard segments.indices.contains(index) else { return nil }
+        let current = segments[index].outputFrames
+        let cut = current.upperBound
+        let hasNext = index + 1 < segments.count
+        guard !focused || hasNext else { return nil }
+        let left = focused ? current : segments[max(0, index - 1)].outputFrames
+        let start = max(left.lowerBound, (focused ? cut : current.lowerBound) - 90)
+        let tail = hasNext ? min(90, segments[index + 1].outputFrames.upperBound - cut) : 0
+        return start..<(cut + tail)
     }
 }
 
@@ -62,12 +78,16 @@ final class TimelinePlayback {
     @ObservationIgnored private var seeking = false
     @ObservationIgnored private var ended = false
 
-    func load(folder: URL, files: [MediaFile], trims: [URL: SlipTrim], soundtrack: Soundtrack) async {
+    private(set) var previewIndex: Int?
+    private(set) var previewRange: Range<Int64>?
+
+    func load(folder: URL, files: [MediaFile], trims: [URL: SlipTrim], soundtrack: Soundtrack,
+              effects: RenderPlan.Effects, initialPreview: Int? = nil) async {
         close()
         let token = revision
         let resources = ([folder] + [soundtrack.url].compactMap { $0 }).map(MediaFolderAccess.init)
         do {
-            let result = try await Timeline.build(files: files, trims: trims, music: soundtrack.url)
+            let result = try await Timeline.build(files: files, trims: trims, music: soundtrack.url, effects: effects)
             guard token == revision, !Task.isCancelled else { return }
             access = resources
             timeline = result
@@ -82,25 +102,27 @@ final class TimelinePlayback {
                 }
             }
             player.replaceCurrentItem(with: item)
-            // Some edited sources initially settle several frames past the first cut.
-            seek(0)
             clock = player.addPeriodicTimeObserver(forInterval: RenderPlan.time(atFrame: 2), queue: .main) {
                 [weak self, weak item] _ in
                 MainActor.assumeIsolated {
                     guard let self, let item, self.player.currentItem === item, !self.seeking,
                           let value = RenderPlan.wholeFrames(inSourceDuration: item.currentTime()) else { return }
-                    self.frame = min(value, result.plan.frameCount - 1)
+                    self.frame = min(value, (self.previewRange?.upperBound ?? result.plan.frameCount) - 1)
                 }
             }
             end = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
                                                          object: item, queue: .main) { [weak self, weak item] _ in
                 MainActor.assumeIsolated {
                     guard let self, let item, self.player.currentItem === item, !self.seeking,
-                          item.currentTime() >= result.plan.duration else { return }
+                          self.playing, item.currentTime() >= RenderPlan.time(
+                            atFrame: self.previewRange?.upperBound ?? result.plan.frameCount) else { return }
+                    self.frame = (self.previewRange?.upperBound ?? result.plan.frameCount) - 1
                     self.ended = true
                     self.playing = false
                 }
             }
+            // Some edited sources initially settle several frames past the first cut.
+            if let initialPreview { preview(initialPreview) } else { seek(0) }
         } catch where token == revision && !Task.isCancelled {
             self.error = error.localizedDescription
         } catch {}
@@ -113,15 +135,39 @@ final class TimelinePlayback {
     func toggle() {
         playing.toggle()
         if !playing { player.pause() }
-        else if ended { seek(0) }
+        else if ended { position(at: previewRange?.lowerBound ?? 0) }
         else if !seeking { player.play() }
     }
 
+    // Read the live playhead when a keyboard shortcut fires. SwiftUI may retain
+    // the original shortcut action while the displayed selection changes.
+    var targetIndex: Int {
+        previewIndex ?? timeline?.plan.segments.firstIndex { $0.outputFrames.contains(frame) } ?? 0
+    }
+
+    func preview(_ index: Int, focused: Bool = false) {
+        guard let range = timeline?.plan.previewFrames(around: index, focused: focused) else { return }
+        previewIndex = index
+        previewRange = range
+        playing = true
+        position(at: range.lowerBound)
+    }
+
     func seek(_ target: Int64) {
+        previewIndex = nil
+        previewRange = nil
+        position(at: target)
+    }
+
+    private func position(at target: Int64) {
         guard let timeline else { return }
         revision += 1
         let token = revision
         player.pause()
+        player.currentItem?.cancelPendingSeeks()
+        player.currentItem?.forwardPlaybackEndTime = previewRange.map {
+            RenderPlan.time(atFrame: $0.upperBound)
+        } ?? .invalid
         seeking = true
         ended = false
         frame = min(max(0, target), timeline.plan.frameCount - 1)
@@ -145,6 +191,8 @@ final class TimelinePlayback {
         end = nil
         status = nil
         player.replaceCurrentItem(with: nil)
+        previewRange = nil
+        previewIndex = nil
         timeline = nil
         access = []
         frame = 0

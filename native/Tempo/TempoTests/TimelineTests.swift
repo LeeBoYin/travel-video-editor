@@ -25,3 +25,35 @@ final class TimelineTests: XCTestCase {
         XCTAssertThrowsError(try clip("A", []))
     }
 }
+
+extension TimelineTests {
+    @MainActor
+    func testRapidPreviewThenManualSeekCancelsBoundary() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await writeTestClip(to: url, sampleTicks: [0, 15, 30, 45], endTick: 60)
+        let playback = TimelinePlayback()
+        defer { playback.close() }
+        let files = (0..<3).map { MediaFile(url: url, relativePath: String($0)) }
+        await playback.load(folder: url.deletingLastPathComponent(), files: files, trims: [:],
+                            soundtrack: .init(), effects: .init())
+        let item = try XCTUnwrap(playback.player.currentItem)
+        playback.seek(120)
+        for _ in 0..<3 {
+            playback.preview(playback.targetIndex)
+            XCTAssertEqual(playback.targetIndex, 1)
+            XCTAssertEqual(playback.frame, 30)
+            XCTAssertEqual(item.forwardPlaybackEndTime, RenderPlan.time(atFrame: 330))
+        }
+        playback.preview(0, focused: true)
+        XCTAssertEqual(item.forwardPlaybackEndTime, RenderPlan.time(atFrame: 210))
+        playback.toggle()
+        playback.seek(250)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertFalse(item.forwardPlaybackEndTime.isValid)
+        XCTAssertNil(playback.previewRange)
+        XCTAssertFalse(playback.playing)
+        XCTAssertEqual(playback.frame, 250)
+        XCTAssertTrue(playback.player.currentItem === item)
+    }
+}

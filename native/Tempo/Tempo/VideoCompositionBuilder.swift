@@ -104,7 +104,11 @@ enum VideoCompositionBuilder {
     }
 
     static func build(plan: RenderPlan, sources: [RenderPlan.SourceID: OriginalVideo]) throws -> Result {
-        let composition = AVMutableComposition()
+        try build(plan: plan, sources: sources, into: AVMutableComposition())
+    }
+
+    static func build(plan: RenderPlan, sources: [RenderPlan.SourceID: OriginalVideo],
+                      into composition: AVMutableComposition) throws -> Result {
         guard let track = composition.addMutableTrack(withMediaType: .video,
                                                       preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw BuildError.cannotCreateVideoTrack

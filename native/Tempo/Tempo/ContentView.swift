@@ -7,8 +7,10 @@ struct ContentView: View {
     private enum Mode: Hashable {
         case comparison
         case editTrial
+        case timeline
     }
 
+    @State private var soundtrack = Soundtrack()
     @State private var mode = Mode.comparison
     @State private var trims: [URL: SlipTrim] = [:]
     @State private var trialSelection: TrialSelection?
@@ -58,6 +60,9 @@ struct ContentView: View {
             if mode == .editTrial, let folder, let trialSelection {
                 TrialPreviewView(folder: folder, selection: trialSelection, trim: $trims[trialSelection.file.url])
                     .id(trialSelection.file)
+            } else if mode == .timeline, let folder, !selectedFiles.isEmpty {
+                TimelineView(folder: folder, files: selectedFiles, trims: trims, soundtrack: $soundtrack)
+                    .id(ComparisonView.Request(folder: folder, files: selectedFiles))
             } else if mode == .comparison, let folder, !selectedFiles.isEmpty {
                 ComparisonView(folder: folder, files: selectedFiles)
                     .id(ComparisonView.Request(folder: folder, files: selectedFiles))
@@ -65,7 +70,7 @@ struct ContentView: View {
                 ContentUnavailableView(
                     folder == nil ? "開啟素材資料夾" : "選取影片",
                     systemImage: folder == nil ? "folder" : "film",
-                    description: folder != nil && mode == .comparison ? Text("可選多部影片，依清單順序串接") : nil
+                    description: folder != nil && mode != .editTrial ? Text("可選多部影片，依清單順序串接") : nil
                 )
             }
         }
@@ -74,6 +79,7 @@ struct ContentView: View {
             Picker("模式", selection: $mode) {
                 Text("對照").tag(Mode.comparison)
                 Text("試剪").tag(Mode.editTrial)
+                Text("連播").tag(Mode.timeline)
             }
             .pickerStyle(.segmented)
 
@@ -85,6 +91,7 @@ struct ContentView: View {
             case let .success(url):
                 selection = []
                 trims.removeAll()
+                soundtrack = Soundtrack()
                 trialSelection = nil
                 files = []
                 folder = url
@@ -269,7 +276,7 @@ private struct ComparisonView: View {
     }
 }
 
-private struct PlayerSurface: NSViewRepresentable {
+struct PlayerSurface: NSViewRepresentable {
     let player: AVPlayer
 
     func makeNSView(context: Context) -> NSView {

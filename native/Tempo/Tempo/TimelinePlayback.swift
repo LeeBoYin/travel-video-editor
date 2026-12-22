@@ -5,6 +5,8 @@ struct Soundtrack: Equatable {
     var url: URL?
     var original: Float = 0.3
     var music: Float = 1
+    var transition = AudioTransition()
+    var gains: [Int: Float] = [:]
 }
 
 /// Keep the composition and mix usable by both AVPlayerItem and an export session.
@@ -26,7 +28,8 @@ struct Timeline {
     }
 
     static func build(files: [MediaFile], trims: [URL: SlipTrim], music: URL?,
-                      effects: RenderPlan.Effects = .init()) async throws -> Timeline {
+                      effects: RenderPlan.Effects = .init(), transition: AudioTransition = .init(),
+                      gains: [Int: Float] = [:]) async throws -> Timeline {
         var sources: [RenderPlan.SourceID: OriginalVideo] = [:]
         var clips: [RenderPlan.Clip] = []
         for file in files {
@@ -40,7 +43,7 @@ struct Timeline {
         let composition = AVMutableComposition()
         let video = try VideoCompositionBuilder.build(plan: plan, sources: sources, into: composition)
         let audio = try await TimelineAudio.build(composition: composition, plan: plan,
-                                                  sources: sources, music: music)
+                                                  sources: sources, music: music, transition: transition, gains: gains)
         guard composition.duration == plan.duration else {
             throw VideoCompositionBuilder.BuildError.unexpectedDuration
         }
@@ -77,22 +80,41 @@ final class TimelinePlayback {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var seeking = false
     @ObservationIgnored private var ended = false
+    @ObservationIgnored private var pendingMix: Soundtrack?
+    @ObservationIgnored private var mixTask: Task<Void, Never>?
 
+    private struct Resume {
+        let frame: Int64
+        let playing: Bool
+        let ended: Bool
+        let preview: Int?
+        let focused: Bool
+    }
+    @ObservationIgnored private var pendingResume: Resume?
+    @ObservationIgnored private var focusedPreview = false
     private(set) var previewIndex: Int?
     private(set) var previewRange: Range<Int64>?
 
     func load(folder: URL, files: [MediaFile], trims: [URL: SlipTrim], soundtrack: Soundtrack,
               effects: RenderPlan.Effects, initialPreview: Int? = nil) async {
+        guard !Task.isCancelled else { return }
+        // Retain the request across multiple cancelled builds while comparing settings.
+        let resume = timeline == nil ? pendingResume :
+            Resume(frame: frame, playing: playing, ended: ended, preview: previewIndex, focused: focusedPreview)
         close()
+        pendingResume = resume
         let token = revision
         let resources = ([folder] + [soundtrack.url].compactMap { $0 }).map(MediaFolderAccess.init)
         do {
-            let result = try await Timeline.build(files: files, trims: trims, music: soundtrack.url, effects: effects)
+            let result = try await Timeline.build(files: files, trims: trims, music: soundtrack.url, effects: effects,
+                                                  transition: soundtrack.transition, gains: soundtrack.gains)
+            guard token == revision, !Task.isCancelled else { return }
+            let mix = await result.audio.previewMix(soundtrack)
             guard token == revision, !Task.isCancelled else { return }
             access = resources
             timeline = result
             let item = result.video.makePlayerItem()
-            item.audioMix = result.audio.mix(original: soundtrack.original, music: soundtrack.music)
+            item.audioMix = mix
             status = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                 guard item.status == .failed else { return }
                 Task { @MainActor in
@@ -122,14 +144,46 @@ final class TimelinePlayback {
                 }
             }
             // Some edited sources initially settle several frames past the first cut.
-            if let initialPreview { preview(initialPreview) } else { seek(0) }
+            pendingResume = nil
+            if let resume {
+                if let index = resume.preview,
+                   let range = result.plan.previewFrames(around: index, focused: resume.focused) {
+                    // Replay the same excerpt for A/B comparison, but respect manual pause.
+                    focusedPreview = resume.focused
+                    previewIndex = index
+                    previewRange = range
+                    playing = resume.playing || resume.ended
+                    position(at: playing ? range.lowerBound : resume.frame)
+                } else {
+                    playing = resume.playing
+                    seek(resume.frame)
+                    ended = resume.ended
+                }
+            } else if let initialPreview {
+                preview(initialPreview)
+            } else {
+                seek(0)
+            }
         } catch where token == revision && !Task.isCancelled {
             self.error = error.localizedDescription
         } catch {}
     }
 
     func updateMix(_ settings: Soundtrack) {
-        player.currentItem?.audioMix = timeline?.audio.mix(original: settings.original, music: settings.music)
+        guard let audio = timeline?.audio, let item = player.currentItem else { return }
+        // Coalesce slider events. Only one mix is built at a time for this item.
+        pendingMix = settings
+        guard mixTask == nil else { return }
+        mixTask = Task { [weak self] in
+            guard let self else { return }
+            while let next = pendingMix {
+                pendingMix = nil
+                let mix = await audio.previewMix(next)
+                guard !Task.isCancelled, player.currentItem === item else { return }
+                if pendingMix == nil { item.audioMix = mix }
+            }
+            mixTask = nil
+        }
     }
 
     func toggle() {
@@ -147,6 +201,7 @@ final class TimelinePlayback {
 
     func preview(_ index: Int, focused: Bool = false) {
         guard let range = timeline?.plan.previewFrames(around: index, focused: focused) else { return }
+        focusedPreview = focused
         previewIndex = index
         previewRange = range
         playing = true
@@ -184,6 +239,9 @@ final class TimelinePlayback {
 
     func close() {
         revision += 1
+        mixTask?.cancel()
+        mixTask = nil
+        pendingMix = nil
         player.pause()
         if let clock { player.removeTimeObserver(clock) }
         if let end { NotificationCenter.default.removeObserver(end) }
@@ -193,6 +251,7 @@ final class TimelinePlayback {
         player.replaceCurrentItem(with: nil)
         previewRange = nil
         previewIndex = nil
+        pendingResume = nil
         timeline = nil
         access = []
         frame = 0

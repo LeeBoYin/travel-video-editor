@@ -11,6 +11,8 @@ struct TimelineView: View {
 
     private struct Request: Hashable {
         let music: URL?
+        let transition: AudioTransition
+        let gains: [Int: Float]
         let effects: RenderPlan.Effects
     }
 
@@ -31,13 +33,27 @@ struct TimelineView: View {
                 }
             }
             HStack {
-                Picker("接縫", selection: $effects.dissolveFrames) {
+                Picker("畫面", selection: $effects.dissolveFrames) {
                     Text("硬切").tag(Int64(0))
                     Text("交叉淡化 0.3 秒").tag(Int64(18))
                     Text("交叉淡化 0.5 秒").tag(Int64(30))
                 }.fixedSize()
                 Toggle("片頭淡入", isOn: $effects.fadeIn)
                 Toggle("片尾淡出", isOn: $effects.fadeOut)
+            }
+            HStack {
+                Picker("原音接縫", selection: $soundtrack.transition.milliseconds) {
+                    Text("硬切").tag(0)
+                    ForEach([300, 500, 800, 1200], id: \.self) { ms in
+                        Text(String(format: "%.1f 秒", Double(ms) / 1000)).tag(ms)
+                    }
+                }.fixedSize()
+                Picker("曲線", selection: $soundtrack.transition.curve) {
+                    Text("等功率").tag(AudioTransition.Curve.equalPower)
+                    Text("線性").tag(AudioTransition.Curve.linear)
+                }
+                .pickerStyle(.segmented).fixedSize()
+                .disabled(soundtrack.transition.milliseconds == 0)
             }
             if let importError { Text(importError).foregroundStyle(.orange) }
             if let error = playback.error {
@@ -65,14 +81,18 @@ struct TimelineView: View {
                 importError = nil
             } catch { importError = error.localizedDescription }
         }
-        .task(id: Request(music: soundtrack.url, effects: effects)) {
+        .task(id: Request(music: soundtrack.url, transition: soundtrack.transition,
+                          gains: soundtrack.gains, effects: effects)) {
             scrub = nil
-            await playback.load(folder: folder, files: files, trims: trims, soundtrack: soundtrack,
+            let requested = soundtrack
+            await playback.load(folder: folder, files: files, trims: trims, soundtrack: requested,
                                 effects: effects, initialPreview: initialPreview)
-            if !Task.isCancelled { playback.updateMix(soundtrack) }
+            if !Task.isCancelled, requested != soundtrack { playback.updateMix(soundtrack) }
         }
         .onChange(of: soundtrack) { old, new in
-            if old.url == new.url { playback.updateMix(new) }
+            if old.url == new.url, old.transition == new.transition, old.gains == new.gains {
+                playback.updateMix(new)
+            }
         }
         .onDisappear { playback.close() }
     }

@@ -78,7 +78,7 @@ struct RenderPlan {
     }
 
     let segments: [Segment]
-    /// Only picture edits use handles. Audio and navigation keep the original cuts.
+    /// Picture handles only. Audio plans its own overlaps from the same cuts.
     let dissolveCuts: [Int64: Int64]
     let fadeInFrames: Int64
     let fadeOutFrames: Int64

@@ -55,5 +55,31 @@ extension TimelineTests {
         XCTAssertFalse(playback.playing)
         XCTAssertEqual(playback.frame, 250)
         XCTAssertTrue(playback.player.currentItem === item)
+        playback.updateMix(.init(original: 0, music: 0.5))
+        XCTAssertTrue(playback.player.currentItem === item)
+
+        playback.preview(1, focused: true)
+        let older = Task { @MainActor in
+            await playback.load(folder: url.deletingLastPathComponent(), files: files, trims: [:],
+                                soundtrack: .init(transition: .init(milliseconds: 300)), effects: .init())
+        }
+        await Task.yield()
+        older.cancel()
+        await playback.load(folder: url.deletingLastPathComponent(), files: files, trims: [:],
+                            soundtrack: .init(transition: .init(milliseconds: 800, curve: .linear)),
+                            effects: .init())
+        await older.value
+        XCTAssertEqual(playback.timeline?.audio.plan.curve, .linear)
+        XCTAssertEqual(playback.previewIndex, 1)
+        XCTAssertEqual(playback.previewRange, 150..<330)
+        XCTAssertEqual(playback.player.currentItem?.forwardPlaybackEndTime, RenderPlan.time(atFrame: 330))
+        XCTAssertTrue(playback.playing)
+        playback.toggle()
+        let pausedAt = playback.frame
+        await playback.load(folder: url.deletingLastPathComponent(), files: files, trims: [:],
+                            soundtrack: .init(transition: .init(milliseconds: 500)), effects: .init())
+        XCTAssertFalse(playback.playing)
+        XCTAssertEqual(playback.frame, pausedAt)
+        XCTAssertEqual(playback.previewRange, 150..<330)
     }
 }

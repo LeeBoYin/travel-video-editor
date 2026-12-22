@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -8,6 +9,7 @@ struct TimelineView: View {
     @Binding var soundtrack: Soundtrack
     @Binding var effects: RenderPlan.Effects
     var initialPreview: Int? = nil
+    var export: ExportController? = nil
 
     private struct Request: Hashable {
         let music: URL?
@@ -30,6 +32,11 @@ struct TimelineView: View {
                     Button("移除") { soundtrack.url = nil }
                 } else {
                     Text("未加入配樂").foregroundStyle(.secondary)
+                }
+                if let export {
+                    Spacer()
+                    Button("匯出 MP4", systemImage: "square.and.arrow.up") { chooseDestination(export) }
+                        .disabled(export.isRunning)
                 }
             }
             HStack {
@@ -95,6 +102,24 @@ struct TimelineView: View {
             }
         }
         .onDisappear { playback.close() }
+    }
+
+    private func chooseDestination(_ export: ExportController) {
+        guard !export.isRunning else { return }
+        let snapshot = ExportSnapshot(folder: folder, files: files, trims: trims,
+                                      soundtrack: soundtrack, effects: effects)
+        let panel = NSSavePanel()
+        let delegate = ExportSavePanelDelegate()
+        panel.delegate = delegate
+        panel.title = "匯出 MP4"
+        panel.prompt = "匯出"
+        panel.message = "請選擇新的檔名，避免覆寫既有檔案。"
+        panel.nameFieldStringValue = folder.lastPathComponent + ".mp4"
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.canCreateDirectories = true
+        let response = withExtendedLifetime(delegate) { panel.runModal() }
+        guard response == .OK, let destination = panel.url else { return }
+        export.start(snapshot, to: destination)
     }
 
     @ViewBuilder
@@ -163,6 +188,16 @@ struct TimelineView: View {
             Slider(value: value, in: 0...1) { Text(name) }
             Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
                 .monospacedDigit().frame(width: 48, alignment: .trailing)
+        }
+    }
+}
+
+private final class ExportSavePanelDelegate: NSObject, NSOpenSavePanelDelegate {
+    func panel(_ sender: Any, validate url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) == false else {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "這個檔名已存在，請改用新的檔名。"
+            ])
         }
     }
 }

@@ -1,0 +1,433 @@
+import AVFoundation
+import CoreMedia
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ContentView: View {
+    private enum Mode: Hashable {
+        case comparison
+        case editTrial
+    }
+
+    @State private var mode = Mode.comparison
+    @State private var trims: [URL: SlipTrim] = [:]
+    @State private var trialSelection: TrialSelection?
+
+    @State private var showingImporter = false
+    @State private var folder: URL?
+    @State private var folderRevision = 0
+    @State private var files: [MediaFile] = []
+    @State private var selection: Set<MediaFile> = []
+    @State private var folderError: String?
+    @State private var scanning = false
+
+    var body: some View {
+        let selectedFiles = files.filter(selection.contains)
+        NavigationSplitView {
+            Group {
+                if mode == .editTrial, let folder {
+                    List(files) { file in
+                        TrialClipCard(folder: folder, file: file, selected: trialSelection?.file == file) {
+                            trialSelection = TrialSelection(file: file, fraction: $0)
+                        }
+                    }
+                    .id(folderRevision)
+                } else {
+                    List(files, selection: $selection) { file in
+                        Text(file.relativePath)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(file.relativePath)
+                            .tag(file)
+                    }
+                }
+            }
+            .overlay {
+                if scanning {
+                    ProgressView("正在讀取素材資料夾")
+                } else if let folderError {
+                    ContentUnavailableView("無法讀取資料夾", systemImage: "exclamationmark.triangle",
+                                           description: Text(folderError))
+                } else if folder != nil && files.isEmpty {
+                    ContentUnavailableView("沒有影片", systemImage: "film",
+                                           description: Text("支援 MOV、MP4"))
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 220, ideal: 290)
+        } detail: {
+            if mode == .editTrial, let folder, let trialSelection {
+                TrialPreviewView(folder: folder, selection: trialSelection, trim: $trims[trialSelection.file.url])
+                    .id(trialSelection.file)
+            } else if mode == .comparison, let folder, !selectedFiles.isEmpty {
+                ComparisonView(folder: folder, files: selectedFiles)
+                    .id(ComparisonView.Request(folder: folder, files: selectedFiles))
+            } else {
+                ContentUnavailableView(
+                    folder == nil ? "開啟素材資料夾" : "選取影片",
+                    systemImage: folder == nil ? "folder" : "film",
+                    description: folder != nil && mode == .comparison ? Text("可選多部影片，依清單順序串接") : nil
+                )
+            }
+        }
+        .navigationTitle(folder?.lastPathComponent ?? "Tempo")
+        .toolbar {
+            Picker("模式", selection: $mode) {
+                Text("對照").tag(Mode.comparison)
+                Text("試剪").tag(Mode.editTrial)
+            }
+            .pickerStyle(.segmented)
+
+            Button("開啟資料夾", systemImage: "folder") { showingImporter = true }
+                .keyboardShortcut("o")
+        }
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case let .success(url):
+                selection = []
+                trims.removeAll()
+                trialSelection = nil
+                files = []
+                folder = url
+                folderRevision += 1
+            case let .failure(error):
+                folderError = error.localizedDescription
+            }
+        }
+        .task(id: folderRevision) {
+            guard let folder else { return }
+            selection = []
+            files = []
+            folderError = nil
+            scanning = true
+            do {
+                let scan = Task.detached { try MediaFolder.files(in: folder) }
+                let listing = try await withTaskCancellationHandler {
+                    try await scan.value
+                } onCancel: {
+                    scan.cancel()
+                }
+                try Task.checkCancellation()
+                files = listing
+                scanning = false
+            } catch where !Task.isCancelled {
+                folderError = error.localizedDescription
+                scanning = false
+            } catch {}
+        }
+    }
+}
+
+private struct ComparisonView: View {
+    struct Request: Hashable {
+        let folder: URL
+        let files: [MediaFile]
+    }
+
+    let folder: URL
+    let files: [MediaFile]
+    @State private var playback = ComparisonPlayback()
+    @State private var scrubFrame: Double?
+    @State private var metadataFile: MediaFile?
+
+    var body: some View {
+        Group {
+            if let plan = playback.plan, let position = playback.position {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .top, spacing: 12) {
+                            monitor("原檔", player: playback.originalPlayer,
+                                    visible: playback.showingOriginal)
+                            monitor("Rec.709 SDR 合成", player: playback.composedPlayer,
+                                    visible: !playback.seeking)
+                        }
+                        if let error = playback.error {
+                            Label(error, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        }
+                        controls(plan: plan, position: position)
+                        timeDetails(position)
+                        if playback.truncatedSources.contains(position.sourceID) {
+                            Text("原檔有不連續區間，目前只預覽最長的連續區間")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(16)
+                }
+            } else if let error = playback.error {
+                ContentUnavailableView("無法預覽影片", systemImage: "exclamationmark.triangle",
+                                       description: Text(error))
+            } else {
+                ProgressView("正在準備雙預覽")
+            }
+        }
+        .task { await playback.load(folder: folder, files: files) }
+        .onDisappear { playback.close() }
+        .sheet(item: $metadataFile) { file in
+            MetadataSheet(folder: folder, file: file)
+        }
+    }
+
+    private func monitor(_ title: String, player: AVPlayer, visible: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Color.black
+                .aspectRatio(16.0 / 9, contentMode: .fit)
+                .overlay {
+                    PlayerSurface(player: player)
+                        .opacity(visible ? 1 : 0)
+                    if !visible { ProgressView().controlSize(.small) }
+                }
+                .accessibilityLabel(title)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func controls(plan: RenderPlan, position: ComparisonPlayback.Position) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    playback.togglePlay()
+                } label: {
+                    Label(playback.playing ? "暫停" : "播放",
+                          systemImage: playback.playing ? "pause.fill" : "play.fill")
+                }
+                .keyboardShortcut(.space, modifiers: [])
+                .disabled(playback.seeking || scrubFrame != nil)
+
+                Button { playback.step(-1) } label: {
+                    Label("上一幀", systemImage: "backward.frame")
+                        .labelStyle(.iconOnly)
+                }
+                .help("上一幀")
+                .disabled(position.frame == 0 || scrubFrame != nil)
+
+                Button { playback.step(1) } label: {
+                    Label("下一幀", systemImage: "forward.frame")
+                        .labelStyle(.iconOnly)
+                }
+                .help("下一幀")
+                .disabled(position.frame == plan.frameCount - 1 || scrubFrame != nil)
+
+                Slider(value: Binding(
+                    get: { scrubFrame ?? Double(position.frame) },
+                    set: { value in
+                        if scrubFrame != nil { scrubFrame = value }
+                        else { playback.seek(to: Int64(value)) }
+                    }
+                ), in: 0...Double(max(1, plan.frameCount - 1)), step: 1) { editing in
+                    if editing {
+                        scrubFrame = Double(playback.position?.frame ?? position.frame)
+                        playback.pause()
+                    } else if let value = scrubFrame {
+                        scrubFrame = nil
+                        playback.seek(to: Int64(value))
+                    }
+                }
+                .accessibilityLabel("成片影格")
+                .disabled(plan.frameCount < 2)
+
+                Text("\(Int64(scrubFrame ?? Double(position.frame))) / \(plan.frameCount - 1)")
+                    .monospacedDigit()
+            }
+
+            HStack {
+                Button("標記對照點", systemImage: "bookmark") { playback.addMarker() }
+                    .disabled(playback.playing || playback.seeking || scrubFrame != nil
+                              || playback.markers.contains(where: { $0.id == position.frame }))
+                Menu("跳回標記") {
+                    ForEach(playback.markers) { marker in
+                        Button("第 \(marker.id) 幀 · \(marker.position.sourceID)") {
+                            playback.seek(to: marker.id)
+                        }
+                    }
+                }
+                .fixedSize()
+                .disabled(playback.markers.isEmpty || scrubFrame != nil)
+
+                Spacer()
+
+                Button("中繼資料", systemImage: "info.circle") {
+                    metadataFile = files.first { $0.relativePath == position.sourceID }
+                }
+            }
+        }
+    }
+
+    private func timeDetails(_ position: ComparisonPlayback.Position) -> some View {
+        let outputTime = RenderPlan.time(atFrame: position.frame)
+        return VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("目前原檔", value: position.sourceID)
+            LabeledContent("來源 PTS", value: position.samplePTS.map {
+                "\($0.value) · timebase 1/\($0.timescale) 秒"
+            } ?? "無法取得")
+            LabeledContent("計畫來源時間", value: "\(position.targetPlaybackTime.value) / \(position.targetPlaybackTime.timescale) 秒")
+            LabeledContent("成片時間", value: "\(outputTime.value) / \(outputTime.timescale) 秒")
+        }
+        .monospacedDigit()
+        .textSelection(.enabled)
+    }
+}
+
+private struct PlayerSurface: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspect
+        view.layer = layer
+        view.wantsLayer = true
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        (view.layer as? AVPlayerLayer)?.player = player
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: ()) {
+        (view.layer as? AVPlayerLayer)?.player = nil
+    }
+}
+
+private struct MetadataSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let folder: URL
+    let file: MediaFile
+    @State private var metadata: MediaMetadata?
+    @State private var error: String?
+
+    var body: some View {
+        VStack {
+            HStack {
+                Spacer()
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding([.top, .horizontal], 16)
+            Group {
+                if let metadata {
+                    MetadataView(title: file.relativePath, metadata: metadata)
+                } else if let error {
+                    ContentUnavailableView("無法讀取中繼資料", systemImage: "exclamationmark.triangle",
+                                           description: Text(error))
+                } else {
+                    ProgressView("正在讀取中繼資料")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 560, height: 480)
+        .task {
+            let hasAccess = folder.startAccessingSecurityScopedResource()
+            defer { if hasAccess { folder.stopAccessingSecurityScopedResource() } }
+            do {
+                let result = try await MediaMetadataReader.read(file.url)
+                try Task.checkCancellation()
+                metadata = result
+            } catch where !Task.isCancelled {
+                self.error = error.localizedDescription
+            } catch {}
+        }
+    }
+}
+
+private struct MetadataView: View {
+    let title: String
+    let metadata: MediaMetadata
+
+    private let unknown = "未知"
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text(title).font(.title2).textSelection(.enabled)
+
+                if metadata.videos.isEmpty {
+                    Text("沒有視訊軌").foregroundStyle(.secondary)
+                }
+                ForEach(metadata.videos, id: \.trackID) { track in
+                    GroupBox("視訊軌 \(track.trackID)") {
+                        rows {
+                            LabeledContent("旋轉", value: orientationText(track.orientation))
+                            LabeledContent("名義幀率", value: track.nominalFPS.map {
+                                "\($0.formatted(.number.precision(.fractionLength(0...3)))) fps"
+                            } ?? unknown)
+                            LabeledContent("軌道時間基準", value: track.timeScale.map { "1 / \($0) 秒" } ?? unknown)
+                            LabeledContent("最短影格時長", value: track.minimumFrameDuration.map(timeText) ?? unknown)
+                            LabeledContent("VFR", value: track.cadence?.hasVariationBeyondTimebase == true
+                                           ? "觀察到 PTS 間隔變動" : unknown)
+                            LabeledContent("PTS 取樣", value: cadenceText(track.cadence))
+                            if track.formats.isEmpty {
+                                videoFormat(nil)
+                            }
+                            ForEach(track.formats.indices, id: \.self) { index in
+                                Divider()
+                                if track.formats.count > 1 { Text("格式 \(index + 1)").font(.headline) }
+                                videoFormat(track.formats[index])
+                            }
+                        }
+                    }
+                }
+                if metadata.audios.isEmpty {
+                    Text("沒有音軌").foregroundStyle(.secondary)
+                }
+                ForEach(metadata.audios, id: \.trackID) { track in
+                    GroupBox("音軌 \(track.trackID)") {
+                        rows {
+                            if track.formats.isEmpty {
+                                audioFormat(nil)
+                            }
+                            ForEach(track.formats.indices, id: \.self) { index in
+                                if track.formats.count > 1 { Text("格式 \(index + 1)").font(.headline) }
+                                audioFormat(track.formats[index])
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(24)
+        }
+    }
+
+    private func rows<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8, content: content)
+            .padding(8)
+            .textSelection(.enabled)
+    }
+
+    @ViewBuilder
+    private func videoFormat(_ format: MediaMetadata.VideoFormat?) -> some View {
+        LabeledContent("編碼", value: format?.codec ?? unknown)
+        LabeledContent("編碼尺寸", value: format?.dimensions.map { "\($0.width) × \($0.height)" } ?? unknown)
+        LabeledContent("位深", value: format?.bitDepth.map { "\($0) bit" } ?? unknown)
+        LabeledContent("色彩原色", value: format?.colorPrimaries ?? unknown)
+        LabeledContent("轉移函數", value: format?.transferFunction ?? unknown)
+        LabeledContent("YCbCr 矩陣", value: format?.yCbCrMatrix ?? unknown)
+        LabeledContent("色彩範圍", value: format?.fullRange.map { $0 ? "Full" : "Video" } ?? unknown)
+        LabeledContent("Dolby Vision Profile", value: format?.dolbyVisionProfile.map(String.init) ?? unknown)
+        LabeledContent("DV 相容性 ID", value: format?.dolbyVisionCompatibilityID.map(String.init) ?? unknown)
+    }
+
+    @ViewBuilder
+    private func audioFormat(_ format: MediaMetadata.AudioFormat?) -> some View {
+        LabeledContent("編碼", value: format?.codec ?? unknown)
+        LabeledContent("聲道", value: format?.channelCount.map(String.init) ?? unknown)
+        LabeledContent("取樣率", value: format?.sampleRate.map { "\($0.formatted()) Hz" } ?? unknown)
+        LabeledContent("每聲道位深", value: format?.bitsPerChannel.map { "\($0) bit" } ?? unknown)
+    }
+
+    private func orientationText(_ orientation: MediaMetadata.Orientation?) -> String {
+        guard let orientation else { return unknown }
+        return "\(orientation.degrees)°\(orientation.mirrored ? "，水平鏡像" : "")"
+    }
+
+    private func timeText(_ time: CMTime) -> String {
+        "\(time.value) / \(time.timescale) 秒"
+    }
+
+    private func cadenceText(_ cadence: MediaMetadata.Cadence?) -> String {
+        guard let cadence else { return unknown }
+        return "前 \(cadence.intervalCount) 個有效間隔，\(timeText(cadence.shortestInterval)) ～ \(timeText(cadence.longestInterval))"
+    }
+}

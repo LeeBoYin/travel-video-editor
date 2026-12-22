@@ -1,0 +1,183 @@
+import CoreGraphics
+import CoreMedia
+
+/// Video-only timeline. Source ranges use the asset playback timeline after
+/// track edits. Output frames are zero-based at 60/1.
+struct RenderPlan {
+    typealias SourceID = String
+
+    static let renderSize = CGSize(width: 3840, height: 2160)
+    static let framesPerSecond: CMTimeScale = 60
+    static let frameDuration = CMTime(value: 1, timescale: framesPerSecond)
+
+    struct Geometry {
+        let naturalSize: CGSize
+        let preferredTransform: CGAffineTransform
+
+        func aspectFitTransform() throws -> CGAffineTransform {
+            let orientation = preferredTransform
+            guard naturalSize.width > 0, naturalSize.height > 0,
+                  [naturalSize.width, naturalSize.height, orientation.a, orientation.b,
+                   orientation.c, orientation.d, orientation.tx, orientation.ty].allSatisfy(\.isFinite),
+                  orientation.a * orientation.d - orientation.b * orientation.c != 0 else {
+                throw PlanError.invalidGeometry
+            }
+            let bounds = CGRect(origin: .zero, size: naturalSize).applying(orientation)
+            let canvas = RenderPlan.renderSize
+            guard bounds.width.isFinite, bounds.height.isFinite,
+                  bounds.width > 0, bounds.height > 0 else { throw PlanError.invalidGeometry }
+            let scale = min(canvas.width / bounds.width, canvas.height / bounds.height)
+            return orientation
+                .concatenating(.init(translationX: -bounds.minX, y: -bounds.minY))
+                .concatenating(.init(scaleX: scale, y: scale))
+                .concatenating(.init(translationX: (canvas.width - bounds.width * scale) / 2,
+                                     y: (canvas.height - bounds.height * scale) / 2))
+        }
+    }
+
+    struct Clip {
+        let sourceID: SourceID
+        let sourcePlaybackRange: CMTimeRange
+        let geometry: Geometry
+
+        /// The difference between two quantized absolute output boundaries.
+        let frameCount: Int64
+    }
+
+    struct Segment {
+        let sourceID: SourceID
+        let sourcePlaybackRange: CMTimeRange
+        let outputFrames: Range<Int64>
+        let transform: CGAffineTransform
+
+        var outputRange: CMTimeRange {
+            CMTimeRange(start: RenderPlan.time(atFrame: outputFrames.lowerBound),
+                        duration: sourcePlaybackRange.duration)
+        }
+    }
+
+    struct SourcePosition {
+        let sourceID: SourceID
+        let playbackTime: CMTime
+    }
+
+    enum PlanError: Error, Equatable {
+        case empty
+        case invalidSourceRange
+        case invalidFrameCount
+        case invalidGeometry
+        case unrepresentableTime
+    }
+
+    let segments: [Segment]
+    let frameCount: Int64
+    var duration: CMTime { Self.time(atFrame: frameCount) }
+
+    init(clips: [Clip]) throws {
+        guard !clips.isEmpty else { throw PlanError.empty }
+        var startFrame: Int64 = 0
+        segments = try clips.map { clip in
+            let range = clip.sourcePlaybackRange
+            guard range.isValid, range.start.isNumeric, range.start.epoch == 0,
+                  range.duration.isNumeric, range.duration > .zero else {
+                throw PlanError.invalidSourceRange
+            }
+            let frames = clip.frameCount
+            let (endFrame, overflow) = startFrame.addingReportingOverflow(frames)
+            let duration = Self.time(atFrame: frames)
+            guard !overflow, frames > 0, duration <= range.duration else {
+                throw PlanError.invalidFrameCount
+            }
+            let sourcePlaybackRange = CMTimeRange(start: range.start, duration: duration)
+            guard sourcePlaybackRange.end.isNumeric, !sourcePlaybackRange.end.hasBeenRounded else {
+                throw PlanError.unrepresentableTime
+            }
+            let segment = Segment(sourceID: clip.sourceID, sourcePlaybackRange: sourcePlaybackRange,
+                                  outputFrames: startFrame..<endFrame,
+                                  transform: try clip.geometry.aspectFitTransform())
+            startFrame = endFrame
+            return segment
+        }
+        frameCount = startFrame
+    }
+
+    static func time(atFrame frame: Int64) -> CMTime {
+        CMTime(value: frame, timescale: framesPerSecond)
+    }
+
+    static func frame(atAbsoluteBoundary time: CMTime) -> Int64? {
+        guard time.isNumeric, time.epoch == 0, time >= .zero else { return nil }
+        let boundary = time.convertScale(framesPerSecond, method: .roundHalfAwayFromZero)
+        return boundary.isNumeric ? boundary.value : nil
+    }
+
+    /// Capacity for an original range. Use absolute boundaries to place edits.
+    static func wholeFrames(inSourceDuration duration: CMTime) -> Int64? {
+        guard duration.isNumeric, duration.epoch == 0, duration >= .zero else { return nil }
+        let capacity = duration.convertScale(framesPerSecond, method: .roundTowardZero)
+        return capacity.isNumeric ? capacity.value : nil
+    }
+
+    func sourcePosition(atOutputFrame frame: Int64) -> SourcePosition? {
+        sourcePosition(atOutputTime: Self.time(atFrame: frame))
+    }
+
+    func sourcePosition(atOutputTime time: CMTime) -> SourcePosition? {
+        guard time.isNumeric, time.epoch == 0,
+              let segment = segments.first(where: { $0.outputRange.containsTime(time) }) else { return nil }
+        let offset = time - segment.outputRange.start
+        return SourcePosition(sourceID: segment.sourceID, playbackTime: segment.sourcePlaybackRange.start + offset)
+    }
+
+    /// Exact output instants for every occurrence of this source playback position.
+    /// Callers can floor to a frame with time.convertScale(60, method: .roundTowardZero).
+    func outputTimes(forSource position: SourcePosition) -> [CMTime] {
+        guard position.playbackTime.isNumeric, position.playbackTime.epoch == 0 else { return [] }
+        return segments.compactMap { segment in
+            guard segment.sourceID == position.sourceID,
+                  segment.sourcePlaybackRange.containsTime(position.playbackTime) else { return nil }
+            return segment.outputRange.start + (position.playbackTime - segment.sourcePlaybackRange.start)
+        }
+    }
+}
+
+/// A fixed number of output frames within one uninterrupted source span.
+struct SlipTrim {
+    let playableRange: CMTimeRange
+    let capacity: Int64
+    private(set) var frameCount: Int64
+    private(set) var startFrame: Int64
+    var maxStartFrame: Int64 { capacity - frameCount }
+    var sourceRange: CMTimeRange {
+        CMTimeRange(start: playableRange.start + RenderPlan.time(atFrame: startFrame),
+                    duration: RenderPlan.time(atFrame: frameCount))
+    }
+    var lastFrameTime: CMTime {
+        playableRange.start + RenderPlan.time(atFrame: startFrame + frameCount - 1)
+    }
+
+    init?(playableRange: CMTimeRange, frameCount: Int64, startFrame: Int64 = 0) {
+        guard playableRange.isValid, playableRange.start.isNumeric, playableRange.start.epoch == 0,
+              playableRange.end.isNumeric,
+              let capacity = RenderPlan.wholeFrames(inSourceDuration: playableRange.duration),
+              frameCount > 0, frameCount <= capacity else { return nil }
+        self.playableRange = playableRange
+        self.capacity = capacity
+        self.frameCount = frameCount
+        self.startFrame = min(max(0, startFrame), capacity - frameCount)
+    }
+
+    mutating func move(to frame: Int64) {
+        startFrame = min(max(0, frame), maxStartFrame)
+    }
+
+    @discardableResult
+    mutating func resize(to frames: Int64) -> Bool {
+        guard frames > 0, frames <= capacity else { return false }
+        let delta = frameCount - frames
+        frameCount = frames
+        // Preserve the center, breaking half-frame ties toward the later frame.
+        move(to: startFrame + delta / 2 + max(0, delta % 2))
+        return true
+    }
+}

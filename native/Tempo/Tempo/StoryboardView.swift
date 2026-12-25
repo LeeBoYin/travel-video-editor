@@ -1,62 +1,68 @@
 import SwiftUI
 
-/// The working area above the storyboard: picking, watching the film, or refining one shot.
+/// The whole window below the toolbar: chapters on the left, picking, film or refining above the storyboard,
+/// and the overview over all of it. The large picture stays in one place, because moving its layer would undo
+/// what was prepared on it.
 struct WorkspaceView: View {
     @Bindable var reviewer: Reviewer
-    let soundtrack: Soundtrack
-    let effects: RenderPlan.Effects
-    let editMusic: () -> Void
-    @AppStorage("boardHeight") private var boardHeight = 190.0
+    @AppStorage("boardHeight") private var boardHeight = 240.0
     @AppStorage("boardFolded") private var boardFolded = false
+    @AppStorage("chaptersShown") private var sidebar = true
+    @AppStorage("panelShown") private var panel = true
+    @State private var immersed = false
     @State private var resizing: Double?
 
-    private var preparesFilm: Bool { reviewer.workspace == .board || reviewer.framing != nil }
+    private var preparesFilm: Bool { reviewer.workspace != .pick || reviewer.framing != nil }
 
     var body: some View {
-        let picking = reviewer.workspace == .pick, refining = reviewer.framing != nil
-        VStack(spacing: 0) {
-            ZStack {
-                PickView(reviewer: reviewer)
-                    .opacity(picking && !refining ? 1 : 0)
-                    .allowsHitTesting(picking && !refining)
-                    .accessibilityHidden(!picking || refining)
-                if !picking {
-                    FilmView(reviewer: reviewer, shown: !refining)
-                        .allowsHitTesting(!refining)
-                        .accessibilityHidden(refining)
-                }
-                if refining { RefineView(reviewer: reviewer) }
+        let picking = reviewer.workspace == .pick, refining = reviewer.framing != nil, overview = reviewer.workspace == .overview
+        let tight = immersed && !picking && !refining
+        HStack(spacing: 0) {
+            if !picking, sidebar, !tight {
+                ChapterSidebar(reviewer: reviewer).frame(width: 216)
+                Divider()
             }
-            .overlayPreferenceValue(StageArea.Key.self) { area in
-                GeometryReader { geometry in
-                    let frame = area.map { geometry[$0] } ?? .zero
-                    Stage(reviewer: reviewer)
-                        .frame(width: frame.width, height: frame.height)
-                        .offset(x: frame.minX, y: frame.minY)
+            VStack(spacing: 0) {
+                ZStack {
+                    PickView(reviewer: reviewer)
+                        .opacity(picking && !refining ? 1 : 0)
+                        .allowsHitTesting(picking && !refining)
+                        .accessibilityHidden(!picking || refining)
+                    if !picking {
+                        FilmView(reviewer: reviewer, shown: !refining, sidebar: $sidebar, panel: $panel, immersed: $immersed)
+                            .allowsHitTesting(!refining)
+                            .accessibilityHidden(refining)
+                    }
+                    if refining { RefineView(reviewer: reviewer) }
                 }
+                .overlayPreferenceValue(StageArea.Key.self) { area in
+                    GeometryReader { geometry in
+                        let frame = area.map { geometry[$0] } ?? .zero
+                        Stage(reviewer: reviewer)
+                            .frame(width: frame.width, height: frame.height)
+                            .offset(x: frame.minX, y: frame.minY)
+                    }
+                }
+                .frame(minHeight: 300, maxHeight: .infinity)
+                boardEdge
+                BoardStrip(reviewer: reviewer, folded: $boardFolded)
+                    .frame(height: boardFolded ? BoardStrip.bars : tight ? min(boardHeight, 190) : boardHeight)
             }
-            .frame(minHeight: 320, maxHeight: .infinity)
-            boardEdge
-            BoardStrip(reviewer: reviewer, folded: $boardFolded, editMusic: editMusic)
-                .frame(height: boardFolded ? 40 : boardHeight)
+        }
+        .accessibilityHidden(overview)
+        .overlay {
+            if overview { OverviewView(reviewer: reviewer) }
         }
         .overlay { CarryGhost(reviewer: reviewer) }
+        .overlay { if reviewer.help { HelpView(reviewer: reviewer) } }
         .background(Theme.workspace)
         .foregroundStyle(Theme.text)
         .background(KeyMonitor(handle: handle))
         .onChange(of: reviewer.store.catalog.clips) { reviewer.refresh() }
-        .onChange(of: reviewer.store.catalog.shots) {
-            reviewer.syncFraming()
-            reviewer.film.refresh(preparing: preparesFilm)
-        }
-        .onChange(of: soundtrack, initial: true) {
-            reviewer.film.soundtrack = soundtrack
-            reviewer.film.refresh(preparing: preparesFilm)
-        }
-        .onChange(of: effects, initial: true) {
-            reviewer.film.effects = effects
-            reviewer.film.refresh(preparing: preparesFilm)
-        }
+        .onChange(of: reviewer.store.catalog.shots) { reviewer.syncFraming() }
+        .onChange(of: reviewer.store.catalog.film, initial: true) { reviewer.film.refresh(preparing: preparesFilm) }
+        .onChange(of: reviewer.store.soundtrack) { reviewer.film.refresh(preparing: preparesFilm) }
+        .onChange(of: reviewer.store.effects) { reviewer.film.refresh(preparing: preparesFilm) }
         .onChange(of: reviewer.workspace, initial: true) { reviewer.film.refresh(preparing: preparesFilm) }
         .onAppear { reviewer.refresh() }
         .onDisappear {
@@ -70,14 +76,15 @@ struct WorkspaceView: View {
     private var boardEdge: some View {
         Divider()
             .overlay {
-                Color.clear.frame(height: 8).contentShape(.rect)
+                Capsule().fill(Theme.secondary.opacity(0.5)).frame(width: 36, height: 3)
+                    .frame(maxWidth: .infinity).frame(height: 10).contentShape(.rect)
                     .pointerStyle(.rowResize)
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { drag in
                             let start = resizing ?? boardHeight
                             resizing = start
                             boardFolded = false
-                            boardHeight = min(max(start - drag.translation.height, 110), 420)
+                            boardHeight = min(max(start - drag.translation.height, 160), 560)
                         }
                         .onEnded { _ in resizing = nil })
             }
@@ -98,6 +105,14 @@ struct WorkspaceView: View {
             reviewer.selectAll()
             return true
         }
+        if event.characters == "?" {
+            if !repeats { reviewer.help.toggle() }
+            return true
+        }
+        if reviewer.help, key == .cancel {
+            reviewer.help = false
+            return true
+        }
         if reviewer.framing != nil { return handleRefining(event, key, modifiers) }
 
         if modifiers == .option, key == .keep, reviewer.selection != nil {
@@ -105,6 +120,12 @@ struct WorkspaceView: View {
             return true
         }
         guard modifiers.isEmpty else { return false }
+        if reviewer.workspace == .overview {
+            guard key == .play || key == .cancel else { return false }
+            if key == .cancel { return reviewer.cancel() }
+            if !repeats { reviewer.togglePlay() }
+            return true
+        }
         if let arrow = Key.arrow(event) {
             reviewer.perform { reviewer.move(arrow.step, rows: arrow.rows) }
             return true
@@ -128,7 +149,14 @@ struct WorkspaceView: View {
                 reviewer.perform { reviewer.refine(id) }
             } else { return false }
         case .cancel: return reviewer.cancel()
-        case .previous, .next, .all: return false
+        case .note:
+            guard let clip = reviewer.clip(reviewer.target) else { return false }
+            reviewer.sheet = .note(clip.id)
+        case .delete:
+            // Only for things that are not in the library. Clips are put away with X, C or Z.
+            guard case .card(let id) = reviewer.target, reviewer.store.catalog.shot(id)?.isStill == true else { return false }
+            reviewer.perform { reviewer.review(.reject) }
+        case .previous, .next, .all, .shorter, .longer: return false
         }
         return true
     }
@@ -143,6 +171,11 @@ struct WorkspaceView: View {
             reviewer.nudge(arrow.step, fine: modifiers == .shift, repeating: repeats)
             return true
         }
+        if key == .shorter || key == .longer, modifiers.subtracting(.shift).isEmpty {
+            // Shift is part of typing a plus sign, so it only makes minus finer.
+            reviewer.stepLength(key == .longer ? 1 : -1, fine: key == .shorter && modifiers == .shift, repeating: repeats)
+            return true
+        }
         guard modifiers.isEmpty, let key else { return false }
         guard !repeats else { return true }
         switch key {
@@ -152,37 +185,49 @@ struct WorkspaceView: View {
         case .cancel: reviewer.cancel()
         case .confirm, .refine: reviewer.finishRefining()
         // Reviewing keys do nothing here, so a slip cannot take the shot off the storyboard.
-        case .back, .reject, .maybe, .keep, .split, .all: break
+        case .back, .reject, .maybe, .keep, .split, .all, .note, .delete, .shorter, .longer: break
         }
         return true
     }
 }
 
-/// The film with its music, and the length of what is selected.
+/// The film with its music, and what is known about the selection.
 private struct FilmView: View {
     let reviewer: Reviewer
     let shown: Bool
-    @AppStorage("inspectorShown") private var inspector = true
+    @Binding var sidebar: Bool
+    @Binding var panel: Bool
+    @Binding var immersed: Bool
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 10) {
                 StageArea(shows: shown)
-                FilmTransport(reviewer: reviewer, inspector: $inspector)
+                HStack(spacing: 10) {
+                    Button { sidebar.toggle() } label: {
+                        Image(systemName: "sidebar.left").frame(width: 24, height: 24).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("章節")
+                    .accessibilityLabel("章節")
+                    FilmTransport(reviewer: reviewer, panel: $panel, immersed: $immersed)
+                }
             }
             .padding(12)
-            if inspector {
+            if panel, !immersed {
                 Divider()
-                Inspector(reviewer: reviewer).frame(width: 240)
+                SidePanel(reviewer: reviewer).frame(width: 264)
             }
         }
         .background(Theme.panel)
+        .onChange(of: immersed) { if reviewer.framing != nil { immersed = false } }
     }
 }
 
 private struct FilmTransport: View {
     let reviewer: Reviewer
-    @Binding var inspector: Bool
+    @Binding var panel: Bool
+    @Binding var immersed: Bool
 
     var body: some View {
         let film = reviewer.film, count = film.frameCount
@@ -192,6 +237,9 @@ private struct FilmTransport: View {
             button(film.playing ? "暫停" : "播放", film.playing ? "pause.fill" : "play.fill") { reviewer.togglePlay() }
             button("試看接縫　⇧Space", "arrow.left.and.right.square") { reviewer.playSeam() }
                 .disabled(reviewer.chosenCards.isEmpty)
+            if reviewer.pickedCards.count > 1 {
+                button("只播選取的片段", "play.square.stack") { reviewer.playChosen() }
+            }
             GeometryReader { geometry in
                 let x = count > 1 ? Double(frame) / Double(count - 1) * geometry.size.width : 0
                 ZStack(alignment: .leading) {
@@ -212,7 +260,8 @@ private struct FilmTransport: View {
             .accessibilityValue(RenderPlan.time(atFrame: frame).clock)
             Text("\(RenderPlan.time(atFrame: frame).clock)／\(RenderPlan.time(atFrame: count).clock)")
                 .font(.caption).monospacedDigit().foregroundStyle(Theme.secondary)
-            button("資訊面板　⌘I", "sidebar.right") { inspector.toggle() }
+            button(immersed ? "返回原本的布局" : "放大預覽", immersed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") { immersed.toggle() }
+            button("資訊面板　⌘I", "sidebar.right") { panel.toggle() }
                 .keyboardShortcut("i", modifiers: .command)
         }
         .disabled(count == 0)
@@ -230,63 +279,5 @@ private struct FilmTransport: View {
             .buttonStyle(.plain)
             .help(name)
             .accessibilityLabel(name)
-    }
-}
-
-private struct Inspector: View {
-    let reviewer: Reviewer
-
-    var body: some View {
-        let catalog = reviewer.store.catalog
-        let cards = reviewer.chosenCards, shots = cards.compactMap(catalog.shot)
-        VStack(alignment: .leading, spacing: 14) {
-            if shots.isEmpty {
-                Text("故事板").font(.headline)
-                row("片段", "\(catalog.shots.count) 段")
-                row("總長", total(catalog.shots))
-            } else {
-                Text(shots.count == 1 ? "#\(catalog.clip(ofCard: cards[0])?.number ?? "")" : "已選 \(shots.count) 段").font(.headline)
-                if shots.count == 1 {
-                    Text(shots[0].source.name)
-                        .font(.caption).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.middle)
-                }
-                row(shots.count == 1 ? "長度" : "合計", total(shots))
-                if reviewer.store.project.rhythm != nil { beats }
-                if shots.count == 1 {
-                    Button("精修取用範圍　E", systemImage: "crop") { reviewer.refine(cards[0]) }
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .font(.callout)
-        .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    /// Only the length changes. A dash means the selected shots differ.
-    private var beats: some View {
-        HStack {
-            Text("拍數").foregroundStyle(Theme.secondary)
-            Spacer()
-            Menu {
-                ForEach([1, 2, 4, 6, 8, 12, 16], id: \.self) { count in
-                    Button("\(count) 拍") { reviewer.setChosenBeats(count) }
-                }
-            } label: { Text(reviewer.chosenBeats.map { "\($0) 拍" } ?? "—").monospacedDigit() }
-                .menuStyle(.button).fixedSize()
-                .accessibilityLabel("拍數")
-        }
-    }
-
-    private func total(_ shots: [Shot]) -> String {
-        String(format: "%.2f 秒", RenderPlan.time(atFrame: shots.map(\.frames).reduce(0, +)).seconds)
-    }
-
-    private func row(_ name: String, _ value: String) -> some View {
-        HStack {
-            Text(name).foregroundStyle(Theme.secondary)
-            Spacer()
-            Text(value).monospacedDigit()
-        }
     }
 }

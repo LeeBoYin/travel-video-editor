@@ -139,9 +139,10 @@ enum Theme {
     static let maybe = Color(rgb: 0xc9a66b)
     static let reject = Color(rgb: 0xa86b70)
     static let free = Color(rgb: 0x8e9cc4)
+    static let snap = Color(rgb: 0x8fd6bd)
 }
 
-private extension Color {
+extension Color {
     init(rgb: UInt32) {
         self.init(.sRGB, red: Double(rgb >> 16 & 0xff) / 255, green: Double(rgb >> 8 & 0xff) / 255,
                   blue: Double(rgb & 0xff) / 255)

@@ -20,15 +20,22 @@ final class ProjectStore {
     private(set) var session = UUID()
     /// The media folders that can be read now. Holding them keeps their files readable.
     private(set) var links: [UUID: MediaFolderAccess] = [:]
-    private(set) var files: [MediaFile] = [] { didSet { catalog = Catalog(project, files: files) } }
-    private(set) var project = Project() { didSet { catalog = Catalog(project, files: files) } }
+    private(set) var files: [MediaFile] = [] { didSet { derive() } }
+    private(set) var project = Project() { didSet { derive() } }
+    /// Photos found in the folders. They are offered on the storyboard only.
+    private(set) var photos: [PhotoFile] = []
+    /// Points of every activity that could be read, by activity.
+    private(set) var tracks: [UUID: ActivityTrack] = [:]
     /// The project in the order the picking and storyboard views show it.
     private(set) var catalog = Catalog()
+    private(set) var soundtrack = Soundtrack()
     private(set) var saveState = SaveState.saved
     private(set) var opening = false
     /// Looking through folders that are being added.
     private(set) var scanning = false
     private(set) var error: String?
+    /// Grows when folders with footage were added in this session.
+    private(set) var added = 0
     /// Sources that could not be read in this session.
     private(set) var unreadable: Set<UUID> = []
     var recovery: Recovery?
@@ -46,17 +53,46 @@ final class ProjectStore {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var writing: Task<Void, Never>?
     @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var photoReading: Task<Void, Never>?
     @ObservationIgnored private var gesture: String?
     /// The project before the drag in progress. Saving and undo do not see the states in between.
     @ObservationIgnored private var draftOrigin: Project?
     @ObservationIgnored private var draftName = ""
     @ObservationIgnored private var generation = 0
+    /// Photos, songs and recordings outside the folders, readable while the project is open. Nil was looked for and not found.
+    @ObservationIgnored private var grants: [UUID: MediaFolderAccess?] = [:]
 
     init(bookmarks: Bookmarks = .init(),
          makeDisk: @escaping @Sendable (URL) -> ProjectDisk = { ProjectDisk(package: $0) }) {
         self.bookmarks = bookmarks
         self.makeDisk = makeDisk
     }
+
+    private func derive() {
+        catalog = Catalog(project, files: files, tracks: tracks, previous: catalog) { url(of: $0) }
+        let next = makeSoundtrack()
+        if next != soundtrack { soundtrack = next }
+    }
+
+    /// Everything that is heard, with the place of each song. Songs that cannot be found stay silent.
+    private func makeSoundtrack() -> Soundtrack {
+        let urls = Dictionary(uniqueKeysWithValues: project.musicGroups.flatMap(\.tracks).map { ($0.id, url(of: $0)) })
+        var sound = Soundtrack()
+        sound.songs = catalog.sound.songs.compactMap { song in
+            guard let url = urls[song.track] ?? nil else { return nil }
+            var song = song
+            song.url = url
+            return song
+        }
+        sound.ducks = catalog.sound.ducks
+        sound.gains = catalog.sound.gains
+        sound.transition = AudioTransition(milliseconds: project.soundJoin ?? Project.usualSoundJoin)
+        return sound
+    }
+
+    var effects: RenderPlan.Effects { .init(fadeOut: project.fadesOut ?? false) }
+
+    var clock: TripClock { TripClock(project, tracks: tracks) }
 
     var isReady: Bool { disk != nil && !opening && recovery == nil && error == nil }
 
@@ -121,6 +157,10 @@ final class ProjectStore {
         access = nil
         url = nil
         links = [:]
+        grants = [:]
+        photos = []
+        photoReading?.cancel()
+        tracks = [:]
         files = []
         project = Project()
         unreadable = []
@@ -130,6 +170,7 @@ final class ProjectStore {
         problem = nil
         opening = false
         scanning = false
+        added = 0
     }
 
     /// Nil starts over. The damaged file is set aside, not deleted.
@@ -155,34 +196,161 @@ final class ProjectStore {
     private func adopt(_ loaded: Project) async {
         let token = generation
         var found: [UUID: MediaFolderAccess] = [:]
-        var listing: [MediaFile] = []
+        var listing: [MediaFile] = [], pictures: [PhotoFile] = [], recordings: [MediaFile] = []
         for folder in loaded.folders {
             guard let url = bookmarks.url(for: folder.id.uuidString) else { continue }
             let access = MediaFolderAccess(url)
-            guard let files = try? await scan(url, as: folder.id, besides: listing, in: loaded) else { continue }
+            guard let part = try? await scan(url, as: folder.id, besides: listing, in: loaded) else { continue }
             found[folder.id] = access
-            listing += files
+            listing += part.videos
+            pictures += part.photos
+            recordings += part.activities
         }
+        let place = Dictionary(recordings.map { ($0.location, $0.url) }) { first, _ in first }
+        let read = await Self.read(loaded.activities.compactMap { activity in
+            (activity.location.flatMap { place[$0] } ?? bookmarks.url(for: activity.id.uuidString)).map { (activity.id, $0) }
+        })
         guard token == generation else { return }
         links = found
+        photos = pictures
+        tracks = read
         files = listing
         var next = loaded
         next.merge(files)
+        next.settleClocks()
         next.dropUnusedFolders(except: Set(links.keys))
         project = next
         if project != loaded { scheduleSave() }
         readMedia()
+        readPhotos()
     }
 
     /// Files that another folder already lists are left out, so overlapping folders count each file once.
-    private func scan(_ url: URL, as id: UUID, besides listed: [MediaFile], in project: Project) async throws -> [MediaFile] {
+    private func scan(_ url: URL, as id: UUID, besides listed: [MediaFile], in project: Project) async throws -> FolderListing {
         let known = Set(listed.map(\.url.standardizedFileURL.path))
-        let found = try await Task.detached {
-            try MediaFolder.files(in: url, id: id).filter { !known.contains($0.url.standardizedFileURL.path) }
+        var found = try await Task.detached {
+            var listing = try MediaFolder.listing(of: url, id: id)
+            listing.videos.removeAll { known.contains($0.url.standardizedFileURL.path) }
+            return listing
         }.value
         // Read before showing the library, so its order does not change under the user.
-        let dated = Set(project.sources.filter { $0.captured != nil }.map(\.location))
-        return await MediaFolder.datingCaptures(of: found, except: dated)
+        let dated = Set(project.sources.filter { $0.captured != nil && $0.info != nil }.map(\.location))
+        found.videos = await MediaFolder.readingInfo(of: found.videos, except: dated)
+        return found
+    }
+
+    nonisolated private static func read(_ files: [(UUID, URL)]) async -> [UUID: ActivityTrack] {
+        await withTaskGroup(of: (UUID, ActivityTrack?).self) { group in
+            for (id, url) in files {
+                group.addTask {
+                    let access = MediaFolderAccess(url)
+                    return withExtendedLifetime(access) { (id, try? ActivityFile.read(url)) }
+                }
+            }
+            return await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
+        }
+    }
+
+    // MARK: Photos
+
+    private func readPhotos() {
+        photoReading?.cancel()
+        let pending = photos, zone = project.zoneOffset, token = generation
+        guard !pending.isEmpty else { return }
+        photoReading = Task {
+            let read = await MediaFolder.readingPhotos(pending, zone: zone)
+            guard !Task.isCancelled, token == generation else { return }
+            photos = read.sorted { ($0.captured ?? .distantFuture, $0.name) < ($1.captured ?? .distantFuture, $1.name) }
+        }
+    }
+
+    /// Keeps everything the film uses readable, for as long as someone holds it.
+    var holdings: [MediaFolderAccess] { Array(links.values) + grants.values.compactMap { $0 } }
+
+    private func remembered(_ id: UUID) -> URL? {
+        if let known = grants[id] { return known?.url }
+        let found = bookmarks.url(for: id.uuidString).map(MediaFolderAccess.init)
+        grants[id] = .some(found)
+        return found?.url
+    }
+
+    private func remember(_ url: URL, for id: UUID) {
+        bookmarks.remember(url, for: id.uuidString, readOnly: true)
+        grants[id] = MediaFolderAccess(url)
+    }
+
+    func url(of photo: Project.Photo) -> URL? {
+        if let place = photo.location { return links[place.folder]?.url.appending(path: place.path) }
+        return remembered(photo.id)
+    }
+
+    /// Describes a photo, with permission to open it again later.
+    func photo(for url: URL) -> Project.Photo {
+        var photo = Project.Photo(name: url.lastPathComponent)
+        if let folder = folder(containing: url), let root = links[folder.id]?.url,
+           let path = MediaFolder.relativePath(of: url, in: root) {
+            photo.location = .init(folder: folder.id, path: path)
+        } else {
+            remember(url, for: photo.id)
+        }
+        return photo
+    }
+
+    // MARK: Activities
+
+    /// Adds recordings the user picked, whether or not they match the footage.
+    func addActivities(_ urls: [URL]) async {
+        guard isReady, !scanning else { return }
+        problem = nil
+        scanning = true
+        let token = generation
+        defer { if token == generation { scanning = false } }
+        var fresh: [Project.Activity] = [], failed: [String] = []
+        let files = urls.map { (UUID(), $0) }
+        let read = await Self.read(files)
+        guard token == generation else { return }
+        for (id, url) in files {
+            guard let track = read[id] else {
+                failed.append(url.lastPathComponent)
+                continue
+            }
+            var activity = Self.describe(track, id: id, name: url.lastPathComponent)
+            if let folder = folder(containing: url), let root = links[folder.id]?.url,
+               let path = MediaFolder.relativePath(of: url, in: root) {
+                activity.location = .init(folder: folder.id, path: path)
+            }
+            guard !project.activities.contains(where: { $0.covers(activity) }) else { continue }
+            if activity.location == nil { bookmarks.remember(url, for: id.uuidString, readOnly: true) }
+            tracks[id] = track
+            fresh.append(activity)
+        }
+        if !fresh.isEmpty { take(fresh, "加入活動記錄") }
+        if !failed.isEmpty { problem = "讀不到這些活動記錄：\(failed.joined(separator: "、"))。檔案可能不完整，或沒有時間資料。" }
+    }
+
+    private static func describe(_ track: ActivityTrack, id: UUID, name: String) -> Project.Activity {
+        .init(id: id, name: name, sport: track.sport, start: Date(timeIntervalSince1970: track.start),
+              end: Date(timeIntervalSince1970: track.end), zone: track.zone)
+    }
+
+    private func take(_ activities: [Project.Activity], _ name: String) {
+        edit(name) { next in
+            next.activities.append(contentsOf: activities)
+            next.activities.sort { $0.start < $1.start }
+            next.settleClocks()
+            if next.chaptersAreUntouched { next.adopt(ChapterSuggestion.chapters(for: next, tracks: tracks)) }
+        }
+    }
+
+    func removeActivity(_ id: UUID) { edit("移除活動記錄") { $0.activities.removeAll { $0.id == id } } }
+
+    /// Starts the chapters over from times, tracks and folders. False when there is nothing to tell apart.
+    @discardableResult
+    func suggestChapters() -> Bool {
+        let chapters = ChapterSuggestion.chapters(for: project, tracks: tracks)
+        guard !chapters.isEmpty else { return false }
+        edit("重新建議章節") { $0.adopt(chapters) }
+        return true
     }
 
     // MARK: Folders
@@ -208,6 +376,7 @@ final class ProjectStore {
         let token = generation
         defer { if token == generation { scanning = false } }
         await followMovedPackage()
+        var fresh = false
         for (folder, target) in requests {
             let known = project.folders.contains { $0.id == folder.id }
             if let other = self.folder(containing: target) {
@@ -223,8 +392,22 @@ final class ProjectStore {
             let current = Set(project.folders.map(\.id))
             let listed = files.filter { current.contains($0.location.folder) && $0.location.folder != folder.id }
             do {
-                let found = try await scan(target, as: folder.id, besides: listed, in: project)
+                let listing = try await scan(target, as: folder.id, besides: listed, in: project)
+                let found = listing.videos
+                // Folders often hold a whole season of recordings. Only the ones filmed on count.
+                let named = listing.activities.map { (UUID(), $0) }
+                let read = await Self.read(named.map { ($0, $1.url) })
                 guard token == generation else { return }
+                let times = (project.sources + found.map { Project.Source(location: $0.location, captured: $0.captured, info: $0.info) })
+                    .compactMap(\.time)
+                let rides = named.compactMap { id, file -> Project.Activity? in
+                    guard let track = read[id] else { return nil }
+                    var activity = Self.describe(track, id: id, name: file.url.lastPathComponent)
+                    activity.location = file.location
+                    let near = activity.start.addingTimeInterval(-3600)...activity.end.addingTimeInterval(3600)
+                    guard times.contains(where: near.contains), !project.activities.contains(where: { $0.covers(activity) }) else { return nil }
+                    return activity
+                }
                 let expected = project.sources.filter { $0.location.folder == folder.id }
                 let locations = Set(found.map(\.location))
                 guard expected.isEmpty || expected.contains(where: { source in
@@ -234,6 +417,8 @@ final class ProjectStore {
                     continue
                 }
                 links[folder.id] = access
+                photos = photos.filter { current.contains($0.location.folder) && $0.location.folder != folder.id } + listing.photos
+                for ride in rides { tracks[ride.id] = read[ride.id] }
                 files = listed + found
                 bookmarks.remember(target, for: folder.id.uuidString, readOnly: true)
                 let linked = Set(links.keys)
@@ -246,12 +431,42 @@ final class ProjectStore {
                         next.folders.append(folder)
                     }
                     next.merge(files)
+                    next.activities = (next.activities + rides).sorted { $0.start < $1.start }
+                    next.settleClocks()
+                    if next.chaptersAreUntouched { next.adopt(ChapterSuggestion.chapters(for: next, tracks: tracks)) }
                     next.dropUnusedFolders(except: linked)
                 }
+                if !known, !found.isEmpty { fresh = true }
             } catch {
                 guard token == generation else { return }
                 problem = "無法讀取「\(target.lastPathComponent)」：\(error.localizedDescription)"
             }
+        }
+        readMedia()
+        readPhotos()
+        if fresh { added += 1 }
+    }
+
+    /// Takes a folder out of the film. Its files are not touched.
+    func remove(_ folder: Project.Folder) {
+        edit("移除素材資料夾") { $0.remove(folder: folder.id) }
+        photos.removeAll { $0.location.folder == folder.id }
+    }
+
+    /// Uses only some videos of a folder, or all of them again. Videos already on the storyboard stay.
+    func use(only paths: Set<String>?, of folder: Project.Folder) {
+        edit("選擇要用的影片") { next in
+            guard let index = next.folders.firstIndex(where: { $0.id == folder.id }) else { return }
+            next.folders[index].only = paths?.sorted()
+            if let paths {
+                let gone = Set(next.sources.filter { $0.location.folder == folder.id && !paths.contains($0.location.path) }.map(\.id))
+                let parts = Set(next.segments.filter { gone.contains($0.source) }.map(\.id))
+                next.removeCards(Set(next.cards.filter { $0.segment.map(parts.contains) ?? false }.map(\.id)))
+                next.segments.removeAll { parts.contains($0.id) }
+                next.sources.removeAll { gone.contains($0.id) }
+            }
+            next.merge(files)
+            next.settleClocks()
         }
         readMedia()
     }
@@ -374,10 +589,12 @@ final class ProjectStore {
 
     // MARK: Music
 
-    var songURL: URL? {
-        guard let song = project.song else { return nil }
+    var songURL: URL? { project.song.flatMap { url(of: $0) } }
+
+    func url(of song: Project.Track) -> URL? {
+        if let file = song.file { return url?.appending(path: "Music/" + file) }
         if let place = song.location { return links[place.folder]?.url.appending(path: place.path) }
-        return bookmarks.url(for: song.id.uuidString)
+        return remembered(song.id)
     }
 
     /// Describes a file the user picked, with permission to open it again later.
@@ -387,7 +604,7 @@ final class ProjectStore {
            let path = MediaFolder.relativePath(of: url, in: root) {
             track.location = .init(folder: folder.id, path: path)
         } else {
-            bookmarks.remember(url, for: track.id.uuidString, readOnly: true)
+            remember(url, for: track.id)
         }
         return track
     }

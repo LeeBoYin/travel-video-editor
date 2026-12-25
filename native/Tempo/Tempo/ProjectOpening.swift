@@ -34,6 +34,16 @@ enum ProjectPanels {
         Task { await store.add(urls) }
     }
 
+    static func addActivities(to store: ProjectStore) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = ActivityFile.types.sorted().compactMap { UTType(filenameExtension: $0) }
+        panel.message = "選擇手錶或車錶匯出的 FIT、GPX、TCX 檔。只在這台 Mac 上讀取。"
+        panel.prompt = "加入"
+        guard panel.runModal() == .OK else { return }
+        Task { await store.addActivities(panel.urls) }
+    }
+
     static func relink(_ folder: Project.Folder, in store: ProjectStore) {
         guard let url = chooseFolders("「\(folder.name)」現在在哪裡？", prompt: "指定", several: false).first else { return }
         Task { await store.relink(folder, to: url) }
@@ -58,7 +68,7 @@ struct ProjectCommands: View {
         Button("開啟專案…") { ProjectPanels.open(in: store) }.keyboardShortcut("o")
         Divider()
         Button("加入素材資料夾…") { ProjectPanels.addFolders(to: store) }
-            .keyboardShortcut("i")
+            .keyboardShortcut("i", modifiers: [.command, .shift])
             .disabled(!store.isReady || store.scanning)
     }
 }
@@ -123,5 +133,25 @@ struct FolderStatusView: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.bar)
+    }
+}
+
+/// Never replaces a file, and never writes among the footage.
+final class NewFilePanelDelegate: NSObject, NSOpenSavePanelDelegate {
+    private let store: ProjectStore?
+
+    init(store: ProjectStore?) { self.store = store }
+
+    func panel(_ sender: Any, validate url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) == false else {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "這個檔名已存在，請改用新的檔名。"
+            ])
+        }
+        if let folder = MainActor.assumeIsolated({ store?.folder(containing: url) }) {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [
+                NSLocalizedDescriptionKey: "「\(folder.name)」是素材資料夾，Tempo 不會寫入。請選擇其他位置。"
+            ])
+        }
     }
 }

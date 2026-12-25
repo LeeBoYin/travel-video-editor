@@ -21,7 +21,7 @@ final class TimelineAudioTests: XCTestCase {
         })
         let composition = AVMutableComposition()
         let result = try await TimelineAudio.build(composition: composition, plan: plan,
-                                                   sources: ["pcm": source], music: url)
+                                                   sources: ["pcm": source], songs: [Song(track: UUID(), url: url, source: 0..<1000, start: 0)])
         let audio = try await composition.loadTracks(withMediaType: .audio)
         XCTAssertEqual(audio.count, 2)
         let original = try await XCTUnwrap(audio.first).load(.segments).filter { !$0.isEmpty }
@@ -51,7 +51,7 @@ final class TimelineAudioTests: XCTestCase {
             )])
             let composition = AVMutableComposition()
             let result = try await TimelineAudio.build(composition: composition, plan: plan,
-                                                       sources: ["pcm": source], music: url)
+                                                       sources: ["pcm": source], songs: [Song(track: UUID(), url: url, source: 0..<1000, start: 0)])
             let audio = try await composition.loadTracks(withMediaType: .audio)
             XCTAssertEqual(audio.count, 1)
             XCTAssertEqual(result.mix(original: 1, music: 1).inputParameters.count, 1)
@@ -75,7 +75,7 @@ final class TimelineAudioTests: XCTestCase {
 
         let composition = AVMutableComposition()
         let result = try await TimelineAudio.build(composition: composition, plan: plan,
-                                                   sources: ["pcm": source], music: url)
+                                                   sources: ["pcm": source], songs: [Song(track: UUID(), url: url, source: 0..<1000, start: 0)])
         let audio = try await composition.loadTracks(withMediaType: .audio)
         XCTAssertEqual(audio.count, 2)
         let original = try await XCTUnwrap(audio.first).load(.segments).filter { !$0.isEmpty }
@@ -201,7 +201,7 @@ final class TimelineAudioTests: XCTestCase {
         for (curve, midpoint) in [(AudioTransition.Curve.linear, Float(0.5)), (.equalPower, sqrt(Float(0.5)))] {
             let composition = AVMutableComposition()
             let audio = try await TimelineAudio.build(composition: composition, plan: plan, sources: ["pcm": source],
-                                                       music: url, transition: .init(milliseconds: 300, curve: curve),
+                                                       songs: [Song(track: UUID(), url: url, source: 0..<1000, start: 0)], transition: .init(milliseconds: 300, curve: curve),
                                                        gains: [0: 0.5])
             let tracks = try await composition.loadTracks(withMediaType: .audio)
             XCTAssertEqual(tracks.count, 3)
@@ -249,7 +249,7 @@ final class TimelineAudioTests: XCTestCase {
         for duration in [0, 300] {
             let composition = AVMutableComposition()
             let audio = try await TimelineAudio.build(composition: composition, plan: plan,
-                sources: ["pcm": source], music: url, transition: .init(milliseconds: duration))
+                sources: ["pcm": source], songs: [Song(track: UUID(), url: url, source: 0..<1000, start: 0)], transition: .init(milliseconds: duration))
             let reader = try AVAssetReader(asset: composition)
             let tracks = try await composition.loadTracks(withMediaType: .audio)
             let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [

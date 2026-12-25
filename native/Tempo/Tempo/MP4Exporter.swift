@@ -10,8 +10,7 @@ struct ExportSnapshot {
     let effects: RenderPlan.Effects
 
     func timeline() async throws -> Timeline {
-        try await Timeline.build(shots: shots, music: soundtrack.url, effects: effects,
-                                 transition: soundtrack.transition, gains: soundtrack.gains)
+        try await Timeline.build(shots: shots, sound: soundtrack, effects: effects)
     }
 }
 
@@ -30,13 +29,13 @@ enum MP4Exporter {
     static func export(_ snapshot: ExportSnapshot, to destination: URL, bitRate: Int = 60_000_000,
                        progress: @escaping @Sendable (Double) -> Void) async throws {
         let manager = FileManager.default
-        let music = [snapshot.soundtrack.url].compactMap { $0 }
+        let music = snapshot.soundtrack.urls
         let access = snapshot.access + ([destination] + music).map(MediaFolderAccess.init)
         defer { withExtendedLifetime(access) {} }
         try Task.checkCancellation()
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4",
               !manager.fileExists(atPath: destination.path) else { throw Failure.destination }
-        for url in snapshot.shots.map(\.file.url) + music {
+        for url in snapshot.shots.compactMap(\.url) + music {
             guard manager.fileExists(atPath: url.path) else {
                 throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path])
             }
@@ -116,7 +115,7 @@ enum MP4Exporter {
                 AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2,
                 AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false
             ])
-            audio.audioMix = timeline.audio.mix(original: sound.original, music: sound.music)
+            audio.audioMix = timeline.audio.mix(sound)
             let input = try connect(audio, soundReader, .audio, [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
                                                      AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 256_000])
             lanes.append((soundReader, audio, input))

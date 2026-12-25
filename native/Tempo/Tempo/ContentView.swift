@@ -5,80 +5,26 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
-    private enum Mode: Hashable {
-        case pick
-        case board
-        case comparison
-        case editTrial
-        case timeline
-    }
-
     let store: ProjectStore
-    let reviewer: Reviewer
+    @Bindable var reviewer: Reviewer
     @Environment(\.undoManager) private var undoManager
-    @State private var effects = RenderPlan.Effects()
-    /// Mix settings under test. The song itself belongs to the project.
-    @State private var mix = Soundtrack()
-    @State private var mode = Mode.pick
-    @State private var trialSelection: TrialSelection?
     @State private var export = ExportController()
+    @State private var checking: ExportCheck?
 
-    @State private var selection: Set<MediaFile> = []
-    @State private var editingMusic = false
-
-    private var soundtrack: Binding<Soundtrack> {
-        Binding {
-            var value = mix
-            value.url = store.songURL
-            return value
-        } set: { value in
-            mix = value
-        }
-    }
+    private var isEditing: Bool { store.isReady && !store.project.sources.isEmpty }
 
     var body: some View {
-        let files = store.files
-        let catalog = store.catalog
-        let soundtrack = self.soundtrack
-        let selectedFiles = files.filter(selection.contains)
-        // With nothing selected, playback follows the storyboard, so cuts land on the beat.
-        let onBoard = catalog.shots.compactMap { shot in
-            catalog.clip(ofCard: shot.card)?.file.map { TimelineShot(file: $0, trim: shot.trim) }
-        }
-        let played = selectedFiles.isEmpty ? onBoard : selectedFiles.map { file in
-            TimelineShot(file: file, trim: catalog.shots.first { $0.source.location == file.location }?.trim)
-        }
         // Stacked rather than inset: the split views inside ignore safe areas, so a bar would cover them.
         VStack(spacing: 0) {
             if store.isReady, store.scanning || !store.missingFolders.isEmpty { FolderStatusView(store: store) }
             Group {
-                if !store.isReady || store.project.sources.isEmpty {
-                    StartView(store: store)
-                } else if mode == .pick || mode == .board {
-                    WorkspaceView(reviewer: reviewer, soundtrack: soundtrack.wrappedValue, effects: effects) { editingMusic = true }
-                } else {
-                    trialViews(files, catalog, soundtrack, selectedFiles, onBoard, played)
-                }
+                if isEditing { WorkspaceView(reviewer: reviewer) } else { StartView(store: store).background(Theme.panel) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if export.status != .idle { ExportStatusView(export: export) }
         }
         .navigationTitle(store.name ?? "Tempo")
-        .toolbar {
-            Picker("模式", selection: $mode) {
-                Text("挑片").tag(Mode.pick)
-                Text("故事板").tag(Mode.board)
-                Text("試剪").tag(Mode.editTrial)
-                Text("連播").tag(Mode.timeline)
-                Text("對照").tag(Mode.comparison)
-            }
-            .pickerStyle(.segmented)
-
-            // A toolbar item that starts out empty never appears, so the condition stays out here.
-            if store.isReady { SaveStatusView(store: store) }
-            Button("加入素材資料夾", systemImage: "folder.badge.plus") { ProjectPanels.addFolders(to: store) }
-                .disabled(!store.isReady || store.scanning)
-        }
+        .toolbar { toolbar }
         .alert("無法完成", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) {
         } message: {
             Text(store.problem ?? "")
@@ -86,147 +32,150 @@ struct ContentView: View {
         .sheet(item: Binding(get: { store.recovery }, set: { _ in })) { recovery in
             RecoveryView(recovery: recovery, store: store)
         }
-        .sheet(isPresented: $editingMusic) { MusicEditor(store: store) }
-        .onChange(of: store.session) {
-            reviewer.reset()
-            editingMusic = false
-            selection = []
-            effects = RenderPlan.Effects()
-            mix = Soundtrack()
-            trialSelection = nil
+        .sheet(item: $reviewer.sheet) { sheet in
+            Group {
+                switch sheet {
+                case .brief: BriefView(store: store)
+                case .footage: FootageView(store: store)
+                case .note(let clip): NoteView(store: store, id: clip)
+                case .photos(let slot): PhotoPicker(reviewer: reviewer, slot: slot)
+                case .music(let target): MusicEditor(reviewer: reviewer, target: target)
+                case .score(let group): ScoreView(reviewer: reviewer, id: group)
+                }
+            }
+            .background(Theme.panel)
         }
-        .onChange(of: mode) {
-            if mode == .pick || mode == .board { reviewer.open(mode == .board ? .board : .pick) }
+        .sheet(item: $checking) { check in
+            ExportCheckView(check: check) { save() }
         }
-        .onChange(of: reviewer.workspace) {
-            if mode == .pick || mode == .board { mode = reviewer.workspace == .board ? .board : .pick }
+        .onChange(of: store.session) { reviewer.reset() }
+        .onChange(of: store.added) {
+            guard store.added > 0, store.project.brief == nil, reviewer.sheet == nil else { return }
+            reviewer.sheet = .brief
         }
         .onChange(of: undoManager, initial: true) { store.undoManager = undoManager }
         .task { await store.reopenLast() }
     }
 
-    /// The Phase 0 views, kept until the finished film is checked and exported from the storyboard.
-    private func trialViews(_ files: [MediaFile], _ catalog: Catalog, _ soundtrack: Binding<Soundtrack>,
-                            _ selectedFiles: [MediaFile], _ onBoard: [TimelineShot], _ played: [TimelineShot]) -> some View {
-        NavigationSplitView {
-            Group {
-                if mode == .editTrial {
-                    List(catalog.clips.filter { $0.file != nil }) { clip in
-                        TrialClipCard(clip: clip, selected: trialSelection?.segment == clip.id) {
-                            trialSelection = TrialSelection(clip: clip, fraction: $0)
-                        }
-                    }
-                } else {
-                    List(files, selection: $selection) { file in
-                        Text(file.relativePath)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(file.relativePath)
-                            .tag(file)
-                    }
-                }
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Picker("工作區", selection: Binding(get: { reviewer.workspace }, set: { reviewer.open($0) })) {
+                ForEach(Reviewer.Workspace.allCases, id: \.self) { Text($0.name).tag($0) }
             }
-            .navigationSplitViewColumnWidth(min: 220, ideal: 290)
-        } detail: {
-            if mode == .editTrial, let trialSelection {
-                let place = catalog.shots.firstIndex { catalog.clip(ofCard: $0.card)?.id == trialSelection.segment }
-                TrialPreviewView(selection: trialSelection, trim: place.map { catalog.shots[$0].trim },
-                                 sequence: place == nil ? onBoard + [TimelineShot(file: trialSelection.file)] : onBoard,
-                                 position: place ?? onBoard.count, soundtrack: soundtrack, effects: $effects,
-                                 setTrim: { trim in
-                                     store.edit("調整取景", gesture: trialSelection.segment.uuidString) {
-                                         $0.setTrim(trim, for: trialSelection.segment)
-                                     }
-                                 }, endTrim: store.endGesture)
-                    .id(trialSelection.segment)
-            } else if mode == .timeline, !played.isEmpty {
-                TimelineView(shots: played, soundtrack: soundtrack,
-                             effects: $effects, export: export, store: store) { editingMusic = true }
-                    .id(played.map(\.file))
-            } else if mode == .comparison, !selectedFiles.isEmpty {
-                ComparisonView(files: selectedFiles)
-                    .id(selectedFiles)
-            } else {
-                ContentUnavailableView(
-                    "選取影片",
-                    systemImage: "film",
-                    description: mode != .editTrial ? Text("可選多部影片，依清單順序串接") : nil
-                )
-            }
+            .pickerStyle(.segmented)
+            .disabled(!isEditing)
+        }
+        ToolbarItemGroup {
+            // A toolbar item that starts out empty never appears, so the condition stays out here.
+            if store.isReady { SaveStatusView(store: store) }
+            Button("復原", systemImage: "arrow.uturn.backward") { undoManager?.undo() }
+                .help("復原　⌘Z")
+                .disabled(!isEditing)
+            Menu("素材", systemImage: "folder") { ProjectMenu(store: store, reviewer: reviewer) }
+                .disabled(!store.isReady)
+            Button("匯出 MP4", systemImage: "square.and.arrow.up") { startExport() }
+                .help("匯出 MP4")
+                .disabled(!isEditing || export.isRunning || store.catalog.film.isEmpty)
+            Button("快捷鍵", systemImage: "questionmark") { reviewer.help.toggle() }
+                .help("目前工作區的快捷鍵　?")
+                .disabled(!isEditing)
+        }
+    }
+
+    // MARK: Export
+
+    private func startExport() {
+        reviewer.finishRefining()
+        let check = ExportCheck(store)
+        if check.isClear { save() } else { checking = check }
+    }
+
+    private func save() {
+        guard !export.isRunning else { return }
+        reviewer.film.pause()
+        let snapshot = ExportSnapshot(access: store.holdings, shots: store.catalog.film.map(\.picture),
+                                      soundtrack: store.soundtrack, effects: store.effects)
+        let panel = NSSavePanel()
+        let delegate = NewFilePanelDelegate(store: store)
+        panel.delegate = delegate
+        panel.title = "匯出 MP4"
+        panel.prompt = "匯出"
+        panel.message = "4K、60 fps。請選擇新的檔名，不會覆寫既有檔案。"
+        panel.nameFieldStringValue = (store.name ?? "Tempo") + ".mp4"
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.canCreateDirectories = true
+        guard withExtendedLifetime(delegate, { panel.runModal() }) == .OK, let destination = panel.url else { return }
+        export.start(snapshot, to: destination)
+    }
+}
+
+/// What the user should know before exporting. Nothing here stops them.
+struct ExportCheck: Identifiable {
+    let id = UUID()
+    var missing = 0
+    var short = 0
+    var silent: [String] = []
+    /// Chapters whose music stops before the pictures.
+    var ends: [String] = []
+
+    var isClear: Bool { missing == 0 && short == 0 && silent.isEmpty && ends.isEmpty }
+
+    @MainActor init(_ store: ProjectStore) {
+        let shots = store.catalog.shots
+        missing = shots.count - store.catalog.film.count
+        short = shots.filter { $0.status == .short }.count
+        silent = store.project.musicGroups.flatMap(\.tracks).filter { store.url(of: $0) == nil }.map(\.name)
+        for group in store.project.musicGroups {
+            let frames = shots.filter { $0.group == group.id }.map(\.frames).reduce(0, +)
+            guard let length = group.musicLength, frames * 1000 / 60 > length + 500 else { continue }
+            ends.append("\(group.name) 少 \(((Int(frames) * 1000 / 60 - length) + 999) / 1000) 秒")
         }
     }
 }
 
-@MainActor
-@Observable
-final class ExportController {
-    typealias Operation = @Sendable (ExportSnapshot, URL, @escaping @Sendable (Double) -> Void) async throws -> Void
+private struct ExportCheckView: View {
+    let check: ExportCheck
+    let export: () -> Void
+    @Environment(\.dismiss) private var dismiss
 
-    enum Status: Equatable {
-        case idle, exporting, cancelling, cancelled
-        case failed(String)
-        case completed(URL)
-    }
-
-    private(set) var status = Status.idle
-    private(set) var progress = 0.0
-    private(set) var startedAt: Date?
-    var isRunning: Bool { status == .exporting || status == .cancelling }
-
-    private let operation: Operation
-    @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var requestID: UUID?
-
-    init(operation: @escaping Operation = { snapshot, destination, progress in
-        try await MP4Exporter.export(snapshot, to: destination, progress: progress)
-    }) {
-        self.operation = operation
-    }
-
-    deinit { task?.cancel() }
-
-    @discardableResult
-    func start(_ snapshot: ExportSnapshot, to destination: URL) -> Bool {
-        guard !isRunning else { return false }
-        let id = UUID()
-        requestID = id
-        status = .exporting
-        startedAt = .now
-        progress = 0
-        task = Task { [weak self, operation] in
-            let result: Status
-            do {
-                try await operation(snapshot, destination) { [weak self] fraction in
-                    Task { @MainActor in
-                        guard let self, self.requestID == id, self.status == .exporting, fraction.isFinite else { return }
-                        self.progress = min(1, max(self.progress, fraction))
-                    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("匯出前看一下", systemImage: "exclamationmark.triangle").font(.headline)
+            if check.missing > 0 { Text("\(check.missing) 段找不到檔案，會從成片略過。") }
+            if check.short > 0 { Text("\(check.short) 段長度待調整，切點可能偏離拍子。") }
+            if !check.silent.isEmpty { Text("找不到這些配樂，會沒有聲音：\(check.silent.joined(separator: "、"))") }
+            ForEach(check.ends, id: \.self) { Text("配樂比畫面短：\($0)") }
+            HStack {
+                Spacer()
+                Button("回去調整", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("照樣匯出") {
+                    dismiss()
+                    // The panel has to wait for the sheet to leave.
+                    Task { export() }
                 }
-                result = .completed(destination)
-            } catch is CancellationError {
-                result = .cancelled
-            } catch {
-                result = Task.isCancelled ? .cancelled : .failed(error.localizedDescription)
+                .keyboardShortcut(.defaultAction)
             }
-            // A successful exporter has already published the file, even if cancellation arrived at the end.
-            guard let self, self.requestID == id else { return }
-            self.requestID = nil
-            self.task = nil
-            self.status = result
-            if case .completed = result { self.progress = 1 }
         }
-        return true
+        .padding(20)
+        .frame(width: 440, alignment: .leading)
     }
+}
 
-    func cancel() {
-        guard status == .exporting else { return }
-        status = .cancelling
-        task?.cancel()
-    }
+/// Everything about where the footage comes from.
+struct ProjectMenu: View {
+    let store: ProjectStore
+    let reviewer: Reviewer
 
-    func dismiss() {
-        guard !isRunning else { return }
-        status = .idle
+    var body: some View {
+        Button("加入素材資料夾…", systemImage: "folder.badge.plus") { ProjectPanels.addFolders(to: store) }.disabled(store.scanning)
+        Button("加入活動記錄…", systemImage: "figure.hiking") { ProjectPanels.addActivities(to: store) }.disabled(store.scanning)
+        Divider()
+        Button("素材、時間與活動記錄…", systemImage: "clock") { reviewer.sheet = .footage }
+        Button("影片方向…", systemImage: "scope") { reviewer.sheet = .brief }
+        Button("重新建議章節", systemImage: "wand.and.stars") {
+            if !store.suggestChapters() { store.problem = "目前的素材看不出可以分成幾章。" }
+        }
+        .disabled(store.project.sources.isEmpty)
     }
 }
 
@@ -296,201 +245,6 @@ private struct RecoveryView: View {
     }
 }
 
-private struct ExportStatusView: View {
-    let export: ExportController
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Divider()
-            HStack {
-                switch export.status {
-                case .idle:
-                    EmptyView()
-                case .exporting, .cancelling:
-                    ProgressView(value: export.progress) {
-                        Text(export.status == .cancelling ? "正在取消匯出…" : "正在匯出 MP4")
-                    }
-                    Text(export.progress, format: .percent.precision(.fractionLength(0)))
-                        .monospacedDigit()
-                    if let startedAt = export.startedAt {
-                        Text(startedAt, style: .timer)
-                            .monospacedDigit()
-                            .accessibilityLabel("匯出耗時")
-                    }
-                    Button("取消") { export.cancel() }
-                        .disabled(export.status == .cancelling)
-                case .cancelled:
-                    Label("已取消匯出", systemImage: "xmark.circle")
-                case .failed(let message):
-                    Label("匯出失敗。\(message)", systemImage: "exclamationmark.triangle")
-                        .textSelection(.enabled)
-                case .completed(let url):
-                    Label("已匯出 \(url.lastPathComponent)", systemImage: "checkmark.circle")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(url.path)
-                    Spacer()
-                    Button("開啟") { NSWorkspace.shared.open(url) }
-                    Button("在 Finder 顯示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                }
-                if !export.isRunning {
-                    Button("關閉匯出狀態", systemImage: "xmark") { export.dismiss() }
-                        .labelStyle(.iconOnly)
-                }
-            }
-            .padding(.horizontal)
-            .padding(.bottom, 8)
-        }
-        .background(.bar)
-    }
-}
-
-private struct ComparisonView: View {
-    let files: [MediaFile]
-    @State private var playback = ComparisonPlayback()
-    @State private var scrubFrame: Double?
-    @State private var metadataFile: MediaFile?
-
-    var body: some View {
-        Group {
-            if let plan = playback.plan, let position = playback.position {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(alignment: .top, spacing: 12) {
-                            monitor("原檔", player: playback.originalPlayer,
-                                    visible: playback.showingOriginal)
-                            monitor("Rec.709 SDR 合成", player: playback.composedPlayer,
-                                    visible: !playback.seeking)
-                        }
-                        if let error = playback.error {
-                            Label(error, systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
-                        }
-                        controls(plan: plan, position: position)
-                        timeDetails(position)
-                        if playback.truncatedSources.contains(position.sourceID) {
-                            Text("原檔有不連續區間，目前只預覽最長的連續區間")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(16)
-                }
-            } else if let error = playback.error {
-                ContentUnavailableView("無法預覽影片", systemImage: "exclamationmark.triangle",
-                                       description: Text(error))
-            } else {
-                ProgressView("正在準備雙預覽")
-            }
-        }
-        .task { await playback.load(files: files) }
-        .onDisappear { playback.close() }
-        .sheet(item: $metadataFile) { file in
-            MetadataSheet(file: file)
-        }
-    }
-
-    private func monitor(_ title: String, player: AVPlayer, visible: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            Color.black
-                .aspectRatio(16.0 / 9, contentMode: .fit)
-                .overlay {
-                    PlayerSurface(player: player)
-                        .opacity(visible ? 1 : 0)
-                    if !visible { ProgressView().controlSize(.small) }
-                }
-                .accessibilityLabel(title)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func controls(plan: RenderPlan, position: ComparisonPlayback.Position) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Button {
-                    playback.togglePlay()
-                } label: {
-                    Label(playback.playing ? "暫停" : "播放",
-                          systemImage: playback.playing ? "pause.fill" : "play.fill")
-                }
-                .keyboardShortcut(.space, modifiers: [])
-                .disabled(playback.seeking || scrubFrame != nil)
-
-                Button { playback.step(-1) } label: {
-                    Label("上一幀", systemImage: "backward.frame")
-                        .labelStyle(.iconOnly)
-                }
-                .help("上一幀")
-                .disabled(position.frame == 0 || scrubFrame != nil)
-
-                Button { playback.step(1) } label: {
-                    Label("下一幀", systemImage: "forward.frame")
-                        .labelStyle(.iconOnly)
-                }
-                .help("下一幀")
-                .disabled(position.frame == plan.frameCount - 1 || scrubFrame != nil)
-
-                Slider(value: Binding(
-                    get: { scrubFrame ?? Double(position.frame) },
-                    set: { value in
-                        if scrubFrame != nil { scrubFrame = value }
-                        else { playback.seek(to: Int64(value)) }
-                    }
-                ), in: 0...Double(max(1, plan.frameCount - 1)), step: 1) { editing in
-                    if editing {
-                        scrubFrame = Double(playback.position?.frame ?? position.frame)
-                        playback.pause()
-                    } else if let value = scrubFrame {
-                        scrubFrame = nil
-                        playback.seek(to: Int64(value))
-                    }
-                }
-                .accessibilityLabel("成片影格")
-                .disabled(plan.frameCount < 2)
-
-                Text("\(Int64(scrubFrame ?? Double(position.frame))) / \(plan.frameCount - 1)")
-                    .monospacedDigit()
-            }
-
-            HStack {
-                Button("標記對照點", systemImage: "bookmark") { playback.addMarker() }
-                    .disabled(playback.playing || playback.seeking || scrubFrame != nil
-                              || playback.markers.contains(where: { $0.id == position.frame }))
-                Menu("跳回標記") {
-                    ForEach(playback.markers) { marker in
-                        Button("第 \(marker.id) 幀 · \((marker.position.sourceID as NSString).lastPathComponent)") {
-                            playback.seek(to: marker.id)
-                        }
-                    }
-                }
-                .fixedSize()
-                .disabled(playback.markers.isEmpty || scrubFrame != nil)
-
-                Spacer()
-
-                Button("中繼資料", systemImage: "info.circle") {
-                    metadataFile = files.first { $0.url.path == position.sourceID }
-                }
-            }
-        }
-    }
-
-    private func timeDetails(_ position: ComparisonPlayback.Position) -> some View {
-        let outputTime = RenderPlan.time(atFrame: position.frame)
-        return VStack(alignment: .leading, spacing: 6) {
-            LabeledContent("目前原檔", value: (position.sourceID as NSString).lastPathComponent)
-            LabeledContent("來源 PTS", value: position.samplePTS.map {
-                "\($0.value) · timebase 1/\($0.timescale) 秒"
-            } ?? "無法取得")
-            LabeledContent("計畫來源時間", value: "\(position.targetPlaybackTime.value) / \(position.targetPlaybackTime.timescale) 秒")
-            LabeledContent("成片時間", value: "\(outputTime.value) / \(outputTime.timescale) 秒")
-        }
-        .monospacedDigit()
-        .textSelection(.enabled)
-    }
-}
-
 struct PlayerSurface: NSViewRepresentable {
     let player: AVPlayer
     /// Shows HDR footage like the stills and the finished film, which are SDR.
@@ -518,144 +272,5 @@ struct PlayerSurface: NSViewRepresentable {
     static func dismantleNSView(_ view: NSView, coordinator ownsLayer: Bool) {
         // A shared layer keeps its film for the next view.
         if ownsLayer { (view.layer as? AVPlayerLayer)?.player = nil }
-    }
-}
-
-private struct MetadataSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let file: MediaFile
-    @State private var metadata: MediaMetadata?
-    @State private var error: String?
-
-    var body: some View {
-        VStack {
-            HStack {
-                Spacer()
-                Button("完成") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding([.top, .horizontal], 16)
-            Group {
-                if let metadata {
-                    MetadataView(title: file.relativePath, metadata: metadata)
-                } else if let error {
-                    ContentUnavailableView("無法讀取中繼資料", systemImage: "exclamationmark.triangle",
-                                           description: Text(error))
-                } else {
-                    ProgressView("正在讀取中繼資料")
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(width: 560, height: 480)
-        .task {
-            do {
-                let result = try await MediaMetadataReader.read(file.url)
-                try Task.checkCancellation()
-                metadata = result
-            } catch where !Task.isCancelled {
-                self.error = error.localizedDescription
-            } catch {}
-        }
-    }
-}
-
-private struct MetadataView: View {
-    let title: String
-    let metadata: MediaMetadata
-
-    private let unknown = "未知"
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text(title).font(.title2).textSelection(.enabled)
-
-                if metadata.videos.isEmpty {
-                    Text("沒有視訊軌").foregroundStyle(.secondary)
-                }
-                ForEach(metadata.videos, id: \.trackID) { track in
-                    GroupBox("視訊軌 \(track.trackID)") {
-                        rows {
-                            LabeledContent("旋轉", value: orientationText(track.orientation))
-                            LabeledContent("名義幀率", value: track.nominalFPS.map {
-                                "\($0.formatted(.number.precision(.fractionLength(0...3)))) fps"
-                            } ?? unknown)
-                            LabeledContent("軌道時間基準", value: track.timeScale.map { "1 / \($0) 秒" } ?? unknown)
-                            LabeledContent("最短影格時長", value: track.minimumFrameDuration.map(timeText) ?? unknown)
-                            LabeledContent("VFR", value: track.cadence?.hasVariationBeyondTimebase == true
-                                           ? "觀察到 PTS 間隔變動" : unknown)
-                            LabeledContent("PTS 取樣", value: cadenceText(track.cadence))
-                            if track.formats.isEmpty {
-                                videoFormat(nil)
-                            }
-                            ForEach(track.formats.indices, id: \.self) { index in
-                                Divider()
-                                if track.formats.count > 1 { Text("格式 \(index + 1)").font(.headline) }
-                                videoFormat(track.formats[index])
-                            }
-                        }
-                    }
-                }
-                if metadata.audios.isEmpty {
-                    Text("沒有音軌").foregroundStyle(.secondary)
-                }
-                ForEach(metadata.audios, id: \.trackID) { track in
-                    GroupBox("音軌 \(track.trackID)") {
-                        rows {
-                            if track.formats.isEmpty {
-                                audioFormat(nil)
-                            }
-                            ForEach(track.formats.indices, id: \.self) { index in
-                                if track.formats.count > 1 { Text("格式 \(index + 1)").font(.headline) }
-                                audioFormat(track.formats[index])
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(24)
-        }
-    }
-
-    private func rows<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8, content: content)
-            .padding(8)
-            .textSelection(.enabled)
-    }
-
-    @ViewBuilder
-    private func videoFormat(_ format: MediaMetadata.VideoFormat?) -> some View {
-        LabeledContent("編碼", value: format?.codec ?? unknown)
-        LabeledContent("編碼尺寸", value: format?.dimensions.map { "\($0.width) × \($0.height)" } ?? unknown)
-        LabeledContent("位深", value: format?.bitDepth.map { "\($0) bit" } ?? unknown)
-        LabeledContent("色彩原色", value: format?.colorPrimaries ?? unknown)
-        LabeledContent("轉移函數", value: format?.transferFunction ?? unknown)
-        LabeledContent("YCbCr 矩陣", value: format?.yCbCrMatrix ?? unknown)
-        LabeledContent("色彩範圍", value: format?.fullRange.map { $0 ? "Full" : "Video" } ?? unknown)
-        LabeledContent("Dolby Vision Profile", value: format?.dolbyVisionProfile.map(String.init) ?? unknown)
-        LabeledContent("DV 相容性 ID", value: format?.dolbyVisionCompatibilityID.map(String.init) ?? unknown)
-    }
-
-    @ViewBuilder
-    private func audioFormat(_ format: MediaMetadata.AudioFormat?) -> some View {
-        LabeledContent("編碼", value: format?.codec ?? unknown)
-        LabeledContent("聲道", value: format?.channelCount.map(String.init) ?? unknown)
-        LabeledContent("取樣率", value: format?.sampleRate.map { "\($0.formatted()) Hz" } ?? unknown)
-        LabeledContent("每聲道位深", value: format?.bitsPerChannel.map { "\($0) bit" } ?? unknown)
-    }
-
-    private func orientationText(_ orientation: MediaMetadata.Orientation?) -> String {
-        guard let orientation else { return unknown }
-        return "\(orientation.degrees)°\(orientation.mirrored ? "，水平鏡像" : "")"
-    }
-
-    private func timeText(_ time: CMTime) -> String {
-        "\(time.value) / \(time.timescale) 秒"
-    }
-
-    private func cadenceText(_ cadence: MediaMetadata.Cadence?) -> String {
-        guard let cadence else { return unknown }
-        return "前 \(cadence.intervalCount) 個有效間隔，\(timeText(cadence.shortestInterval)) ～ \(timeText(cadence.longestInterval))"
     }
 }

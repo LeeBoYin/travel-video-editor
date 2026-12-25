@@ -30,17 +30,78 @@ final class Reviewer {
         case clip(UUID), card(UUID)
     }
 
-    /// Both work on the same storyboard. Only what is above it changes.
-    enum Workspace { case pick, board }
+    /// All work on the same film. Picking and the storyboard differ only in what is above the cards.
+    enum Workspace: CaseIterable { case pick, board, overview
+        var name: String {
+            switch self {
+            case .pick: "挑片"
+            case .board: "故事板"
+            case .overview: "總覽"
+            }
+        }
+    }
 
-    /// A place on the storyboard. Nil is after the last card.
-    struct Slot { let before: UUID? }
+    /// A place on the storyboard. Without a card it is the end of the chapter, or of the film.
+    struct Slot: Hashable {
+        var before: UUID?
+        var chapter: UUID?
+    }
+
+    /// Panels over the window, one at a time.
+    enum Sheet: Identifiable, Hashable {
+        case brief, footage, note(UUID), photos(Slot), music(MusicTarget), score(UUID)
+        var id: Self { self }
+    }
+
+    enum MusicTarget: Hashable {
+        case group(UUID), chapters([UUID], songs: [URL]), add(UUID, [URL])
+        /// Music made for the film takes the place of what was there.
+        case score(UUID, URL)
+    }
+
+    /// What the library shows besides the mark.
+    struct Narrowing: Equatable {
+        var chapter: UUID?
+        var folder: UUID?
+        var camera: String?
+        var day: Int?
+        var tag: String?
+        var isEmpty: Bool { self == Narrowing() }
+
+        func includes(_ clip: Catalog.Clip) -> Bool {
+            (chapter == nil || clip.chapter == chapter) && (folder == nil || clip.folder == folder)
+                && (camera == nil || clip.camera == camera) && (day == nil || clip.context?.day == day)
+                && (tag == nil || clip.tags.contains(tag!))
+        }
+    }
+
+    /// Whether the next clip plays after a review.
+    enum AutoPlay: String, CaseIterable { case off, follow, on
+        var name: String {
+            switch self {
+            case .off: "停在下一支"
+            case .follow: "跟隨播放狀態"
+            case .on: "接著播放"
+            }
+        }
+    }
 
     let store: ProjectStore
     let monitor = Monitor()
     let film: Film
 
     private(set) var filter = Filter.unreviewed
+    private(set) var narrowing = Narrowing()
+    var sheet: Sheet?
+    var help = false
+    /// Where V puts clips. Nil goes by shooting time.
+    var into: UUID?
+    var autoPlay = AutoPlay(rawValue: UserDefaults.standard.string(forKey: "autoPlay") ?? "") ?? .follow {
+        didSet { UserDefaults.standard.set(autoPlay.rawValue, forKey: "autoPlay") }
+    }
+    /// Alike shots shown as one, unless opened.
+    private(set) var stacks = false
+    private(set) var openStacks: Set<UUID> = []
     var layout = Layout.grid
     var focus: Target? { didSet { if focus != oldValue { place = nil } } }
     var hover: Target?
@@ -55,6 +116,17 @@ final class Reviewer {
     private(set) var isDragging = false
 
     // The storyboard, see BoardEditing.swift.
+    /// Chapters shown by their title only.
+    var foldedChapters: Set<UUID> = []
+    /// The chapter chosen in the sidebar or the overview.
+    var chapter: UUID?
+    /// Chapters chosen together, for one song over all of them.
+    var pickedChapters: Set<UUID> = []
+    /// Changes when the storyboard should show the start of `chapter`.
+    var chapterReveal = 0
+    /// Dragged things land here too: chapters in the sidebar, and marks in the picking view.
+    var landing: Landing?
+    @ObservationIgnored var landings: [Landing: CGRect] = [:]
     private(set) var workspace = Workspace.pick
     /// Cards chosen together. A single card is only the focus.
     var pickedCards: Set<UUID> = []
@@ -71,14 +143,16 @@ final class Reviewer {
     var activeEdge: Framing.Edge?
     var isReframing = false
     @ObservationIgnored var board = BoardPlace()
+    /// Spare clips are listed beside the storyboard.
+    @ObservationIgnored var poolShown = false
     @ObservationIgnored var marqueeStart: CGPoint?
     @ObservationIgnored var reframe: Reframe?
     @ObservationIgnored var wheelEnd: Task<Void, Never>?
     /// Escape gave up the drag, but the button is still down.
     @ObservationIgnored var dragSpent = false
     /// What was selected in the other workspace.
-    @ObservationIgnored private var parked: Target?
-    @ObservationIgnored private var landing: Task<Void, Never>?
+    @ObservationIgnored private var parked: [Workspace: Target] = [:]
+    @ObservationIgnored private var landingEnd: Task<Void, Never>?
 
     /// Snaps lengths to beats. Kept from one selection to the next.
     private(set) var snaps = true
@@ -111,8 +185,32 @@ final class Reviewer {
     var catalog: Catalog { store.catalog }
 
     var visible: [Catalog.Clip] {
-        guard let mark = filter.mark else { return catalog.clips }
-        return catalog.clips.filter { $0.mark == mark }
+        let mark = filter.mark, all = narrowing.isEmpty
+        let clips = mark == nil && all ? catalog.clips
+            : catalog.clips.filter { (mark == nil || $0.mark == mark) && (all || narrowing.includes($0)) }
+        guard stacks else { return clips }
+        var shown: Set<UUID> = []
+        return clips.filter { clip in
+            guard let stack = catalog.stack(of: clip.id), !openStacks.contains(stack) else { return true }
+            return shown.insert(stack).inserted
+        }
+    }
+
+    /// How many shown clips a closed stack stands for.
+    func stacked(_ clip: Catalog.Clip) -> Int {
+        guard stacks, let stack = catalog.stack(of: clip.id), !openStacks.contains(stack) else { return 1 }
+        return catalog.clips.filter { catalog.stack(of: $0.id) == stack && (filter.mark == nil || $0.mark == filter.mark) && narrowing.includes($0) }.count
+    }
+
+    func toggleStacks() {
+        stacks.toggle()
+        openStacks = []
+        refresh()
+    }
+
+    func toggleStack(_ clip: UUID) {
+        guard let stack = catalog.stack(of: clip) else { return }
+        if openStacks.remove(stack) == nil { openStacks.insert(stack) }
     }
 
     /// Where the next key or button goes.
@@ -130,7 +228,7 @@ final class Reviewer {
 
     func exists(_ target: Target?) -> Bool {
         switch target {
-        case .clip(let id): catalog.clip(id).map { filter.mark == nil || $0.mark == filter.mark } ?? false
+        case .clip(let id): catalog.clip(id).map { (filter.mark == nil || $0.mark == filter.mark) && narrowing.includes($0) } ?? false
         case .card(let id): catalog.shot(id) != nil
         case nil: false
         }
@@ -149,7 +247,8 @@ final class Reviewer {
 
     /// Call when the folders change or its videos have been read.
     func refresh() {
-        if !exists(focus) { focus = visible.first.map { .clip($0.id) } }
+        // Nothing chosen is a state of its own on the storyboard.
+        if !exists(focus), workspace == .pick || focus != nil { focus = fallback }
         if !exists(hover) { hover = nil }
         picked = picked.filter { exists(.clip($0)) }
         keepPickedCards()
@@ -158,14 +257,28 @@ final class Reviewer {
         show(target)
     }
 
+    private var fallback: Target? {
+        workspace == .pick ? visible.first.map { .clip($0.id) } : catalog.shots.first.map { .card($0.card) }
+    }
+
     func reset() {
         filter = .unreviewed
+        narrowing = Narrowing()
+        workspace = .pick
+        into = nil
+        stacks = false
+        openStacks = []
+        sheet = nil
+        help = false
+        chapter = nil
+        pickedChapters = []
+        foldedChapters = []
         focus = nil
         hover = nil
         notice = nil
         picked = []
         pickedCards = []
-        parked = nil
+        parked = [:]
         cancelBoardDrag()
         closeFraming()
         closeSelection()
@@ -181,10 +294,14 @@ final class Reviewer {
         closeSelection()
         picked = []
         hover = nil
+        parked[workspace] = focus
         workspace = next
+        if next == .overview {
+            if monitor.playing { monitor.pause() }
+            return
+        }
         let last = focus, card = clip(last).flatMap { clip in catalog.shots.first { catalog.clip(ofCard: $0.card) == clip } }
-        focus = parked
-        parked = last
+        focus = parked[next]
         if !exists(focus) {
             focus = next == .board ? (card ?? catalog.shots.first).map { .card($0.card) } : visible.first.map { .clip($0.id) }
         }
@@ -198,8 +315,12 @@ final class Reviewer {
         monitor.show(content(target), at: time, moving: moving)
     }
 
-    func setFilter(_ next: Filter) {
-        filter = next
+    func setFilter(_ next: Filter) { change { filter = next } }
+
+    func narrow(_ next: Narrowing) { change { narrowing = next } }
+
+    private func change(_ apply: () -> Void) {
+        apply()
         hover = nil
         picked = []
         closeSelection()
@@ -256,7 +377,7 @@ final class Reviewer {
         guard !monitor.playing, !film.playing, selection == nil, framing == nil, carry == nil, marquee == nil,
               pickedCards.isEmpty else { return }
         // The library stays under the other views, and still hears the pointer.
-        if case .clip = target, workspace == .board { return }
+        if case .clip = target, workspace != .pick, !poolShown { return }
         if let restingPointer {
             guard restingPointer != NSEvent.mouseLocation else { return }
             self.restingPointer = nil
@@ -290,7 +411,7 @@ final class Reviewer {
     // MARK: Playing
 
     func togglePlay() {
-        if film.playing || framing != nil || workspace == .board { return toggleFilm() }
+        if film.playing || framing != nil || workspace != .pick { return toggleFilm() }
         if monitor.playing {
             monitor.pause()
             place = monitor.time
@@ -318,11 +439,11 @@ final class Reviewer {
     /// `slot` puts a kept clip at a chosen place instead of by shooting time.
     func review(clip id: UUID, as mark: Project.Mark, at slot: Slot? = nil) {
         let before = visible
-        guard let index = before.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = before.firstIndex(where: { $0.id == id }) else { return settle([id], as: mark, at: slot) }
         // Playing on is a choice the user already made by pressing play.
-        let playing = monitor.playing
+        let playing = autoPlay == .on || (autoPlay == .follow && monitor.playing)
         store.edit(mark.name) { project in
-            if let slot { project.keep([id], before: slot.before) } else { project.mark(id, as: mark) }
+            if let slot { project.keep([id], before: slot.before, in: slot.chapter) } else { project.mark(id, as: mark, in: into) }
         }
         holdHover()
         let after = visible
@@ -346,11 +467,24 @@ final class Reviewer {
         say("#\(clip?.number ?? "") \(mark == .unreviewed ? "回到未審" : mark.name)\(place)")
     }
 
-    func reviewPicked(as mark: Project.Mark, at slot: Slot? = nil) {
+    /// Clips the library does not show now, such as spare ones beside the storyboard. The selection stays.
+    private func settle(_ ids: [UUID], as mark: Project.Mark, at slot: Slot?) {
+        store.edit(mark.name) { project in
+            if let slot { project.keep(ids, before: slot.before, in: slot.chapter) } else { for id in ids { project.mark(id, as: mark, in: into) } }
+        }
+        holdHover()
+        let cards = catalog.shots.map(\.card).filter { card in catalog.clip(ofCard: card).map { ids.contains($0.id) } ?? false }
+        if let first = cards.first { focus = .card(first) }
+        show(focus)
+        say("\(ids.count > 1 ? "\(ids.count) 段" : "#\(catalog.clip(ids[0])?.number ?? "") ")\(mark == .unreviewed ? "回到未審" : mark.name)")
+    }
+
+    func reviewPicked(_ chosen: [UUID]? = nil, as mark: Project.Mark, at slot: Slot? = nil) {
         let ids = visible.map(\.id).filter(picked.contains)
+        if let chosen, chosen != ids { return settle(chosen, as: mark, at: slot) }
         let next = visible.drop { $0.id != ids.last }.dropFirst().first?.id
         store.edit(mark.name) { project in
-            if let slot { project.keep(ids, before: slot.before) } else { for id in ids { project.mark(id, as: mark) } }
+            if let slot { project.keep(ids, before: slot.before, in: slot.chapter) } else { for id in ids { project.mark(id, as: mark, in: into) } }
         }
         holdHover()
         picked = []
@@ -362,16 +496,20 @@ final class Reviewer {
     }
 
     /// Reviewing storyboard cards changes their clips and takes the cards away. The rest keep their order.
-    private func takeOff(_ cards: [UUID], as mark: Project.Mark) {
-        let clips = cards.compactMap(catalog.clip(ofCard:))
-        guard mark != .keep, let first = clips.first,
-              let index = catalog.shots.firstIndex(where: { $0.card == cards[0] }) else { return }
-        store.edit(mark.name) { project in for clip in clips { project.mark(clip.id, as: mark) } }
+    func takeOff(_ cards: [UUID], as mark: Project.Mark) {
+        let clips = cards.compactMap(catalog.clip(ofCard:)), stills = Set(cards.filter { catalog.shot($0)?.isStill ?? false })
+        guard mark != .keep, let index = catalog.shots.firstIndex(where: { $0.card == cards.first }) else { return }
+        store.edit(clips.isEmpty ? "移除" : mark.name) { project in
+            for clip in clips { project.mark(clip.id, as: mark) }
+            // Photos and colours are not in the library, so there is nothing to give back.
+            project.removeCards(stills)
+        }
         holdHover()
         pickedCards = []
         let shots = catalog.shots
         focus = shots.isEmpty ? visible.first.map { .clip($0.id) } : .card(shots[min(index, shots.count - 1)].card)
         show(focus)
+        guard let first = clips.first else { return say(stills.count > 1 ? "已移除 \(stills.count) 張" : "已移除") }
         say("\(clips.count > 1 ? "\(clips.count) 段" : "#\(first.number) ")已移出故事板，\(mark == .unreviewed ? "回到未審" : "改為" + mark.name)")
     }
 
@@ -447,7 +585,14 @@ final class Reviewer {
         }
         focus = .clip(id)
         drag = .from(point)
-        selection = RangeSelection(clip: id, bounds: bounds, period: store.project.rhythm.map { BeatGrid($0).period }, at: point)
+        selection = RangeSelection(clip: id, bounds: bounds, period: rhythm(forClip: id).map { BeatGrid($0).period }, at: point)
+    }
+
+    /// The beats a clip would come under if it was kept now.
+    func rhythm(forClip id: UUID) -> Rhythm? {
+        let project = store.project
+        let chapter = into.flatMap(project.chapterIndex) ?? project.chapterIndex(forSegment: id)
+        return project.groupIndex(ofChapter: project.chapters[chapter].id).flatMap { project.musicGroups[$0].pace }
     }
 
     /// `point` in the window lets the whole range be carried to the storyboard.
@@ -535,7 +680,7 @@ final class Reviewer {
             let middle = try store.edit("\(mark.name)選段") {
                 let middle = try $0.take(range, in: selection.clip, as: mark, use: selection.range,
                                          length: selection.length, needsAlign: selection.isShort)
-                if let slot { $0.keep([middle], before: slot.before) }
+                if let slot { $0.keep([middle], before: slot.before, in: slot.chapter) }
                 return middle
             }
             guard let middle, let clip = catalog.clip(middle) else { return }
@@ -692,8 +837,8 @@ final class Reviewer {
 
     func land(_ cards: [UUID]) {
         landed = Set(cards)
-        landing?.cancel()
-        landing = Task {
+        landingEnd?.cancel()
+        landingEnd = Task {
             try? await Task.sleep(for: .seconds(1.2))
             if !Task.isCancelled { landed = [] }
         }

@@ -76,6 +76,8 @@ extension Reviewer {
         }
     }
 
+    enum Landing: Hashable { case chapter(UUID), mark(Project.Mark) }
+
     // MARK: Dragging
 
     /// One drag on the storyboard: from a card it moves cards, from an empty place it draws a selection.
@@ -144,8 +146,16 @@ extension Reviewer {
         if hover != nil { hover = nil }
         carryPoint = point
         let next = over ? board.layout.insertion(at: board.content(at: point)) : nil
+        let place = over ? nil : landings.first { $0.value.contains(point) && accepts(load, $0.key) }?.key
+        if place != landing { landing = place }
         if next != insertion { insertion = next }
         boardScroll = scrollSpeed(at: point)
+    }
+
+    private func accepts(_ load: Carry, _ place: Landing) -> Bool {
+        guard case .mark = place else { return true }
+        if case .cards = load { return workspace == .pick }
+        return false
     }
 
     private func scrollSpeed(at point: CGPoint) -> CGFloat {
@@ -166,19 +176,28 @@ extension Reviewer {
 
     func drop() {
         defer { dragSpent = false }
-        guard let carry, let place = insertion else {
+        guard let carry, insertion != nil || landing != nil else {
             cancelBoardDrag()
             return
         }
         let shots = catalog.shots
-        let slot = Slot(before: shots.indices.contains(place.index) ? shots[place.index].card : nil)
+        var slot = Slot()
+        if let place = insertion {
+            slot = Slot(before: !place.isLast && shots.indices.contains(place.index) ? shots[place.index].card : nil, chapter: place.chapter)
+        } else if case .chapter(let id) = landing {
+            slot.chapter = id
+        } else if case .mark(let mark) = landing, case .cards(let cards) = carry {
+            cancelBoardDrag()
+            return perform { [self] in takeOff(shots.map(\.card).filter(cards.contains), as: mark) }
+        }
+        let place = slot
         let known = Set(shots.map(\.card))
         cancelBoardDrag()
         switch carry {
-        case .range: return perform { [self] in take(as: .keep, at: slot) }
+        case .range: return perform { [self] in take(as: .keep, at: place) }
         case .cards(let cards):
             perform { [self] in
-                withAnimation(moves) { _ = store.edit("移動片段") { $0.move(cards, before: slot.before) } }
+                withAnimation(moves) { _ = store.edit("移動片段") { $0.move(cards, before: place.before, in: place.chapter) } }
                 holdHover()
                 let moved = catalog.shots.map(\.card)
                 guard moved != shots.map(\.card), let first = moved.firstIndex(where: cards.contains) else { return }
@@ -188,7 +207,7 @@ extension Reviewer {
         case .clips(let clips):
             perform { [self] in
                 withAnimation(moves) {
-                    if clips.count > 1 { reviewPicked(as: .keep, at: slot) } else { review(clip: clips[0], as: .keep, at: slot) }
+                    if clips.count > 1 { reviewPicked(clips, as: .keep, at: place) } else { review(clip: clips[0], as: .keep, at: place) }
                 }
                 let added = catalog.shots.map(\.card).filter { card in
                     !known.contains(card) || clips.contains { catalog.clip(ofCard: card)?.id == $0 }
@@ -204,6 +223,7 @@ extension Reviewer {
         guard carry != nil || marqueeStart != nil else { return false }
         carry = nil
         insertion = nil
+        landing = nil
         marqueeStart = nil
         marquee = nil
         boardScroll = 0
@@ -220,15 +240,18 @@ extension Reviewer {
 
     // MARK: Shooting order
 
-    /// How many cards would go somewhere else.
-    var outOfShootingOrder: Int {
-        var next = store.project
-        next.restoreShootingOrder()
-        return changedCards(from: store.project, to: next)?.count ?? 0
+    /// Chapters where the order was changed by hand, with how many cards would go somewhere else.
+    var outOfShootingOrder: [(chapter: Project.Chapter, count: Int)] {
+        store.project.chapters.filter { $0.order == .manual }.compactMap { chapter in
+            var next = store.project
+            next.restoreShootingOrder(of: chapter.id)
+            let count = changedCards(from: store.project, to: next)?.count ?? 0
+            return count > 0 ? (chapter, count) : nil
+        }
     }
 
-    func restoreShootingOrder() {
-        withAnimation(moves) { _ = store.edit("恢復拍攝時間排序") { $0.restoreShootingOrder() } }
+    func restoreShootingOrder(of chapter: UUID) {
+        withAnimation(moves) { _ = store.edit("恢復拍攝時間排序") { $0.restoreShootingOrder(of: chapter) } }
         holdHover()
         say("已依拍攝時間排序")
     }
@@ -266,6 +289,15 @@ extension Reviewer {
     func playFromStart() {
         let count = film.frameCount
         if count > 0 { film.play(0..<count) }
+    }
+
+    /// Only the chosen shots, one after another.
+    func playChosen() {
+        let ranges = chosenCards.compactMap(film.range(of:))
+        guard !ranges.isEmpty else { return }
+        if monitor.playing { monitor.pause() }
+        holdHover()
+        film.play(ranges)
     }
 
     /// The cuts on both sides of a shot, with the music running through.
@@ -322,6 +354,7 @@ extension Reviewer {
 
     func refine(_ card: UUID) {
         endReframing()
+        if catalog.shot(card)?.isStill == true { return say("照片和純色片段在右側面板調整") }
         guard let next = Framing(card, in: store.project), let file = catalog.clip(ofCard: card)?.file else {
             return say("素材還沒讀完，稍後再精修")
         }
@@ -366,8 +399,9 @@ extension Reviewer {
     /// The previous or next shot, without leaving.
     func refineNeighbour(_ step: Int) {
         guard let framing, let index = catalog.shots.firstIndex(where: { $0.card == framing.card }),
-              catalog.shots.indices.contains(index + step) else { return }
-        refine(catalog.shots[index + step].card)
+              let next = step > 0 ? catalog.shots[(index + 1)...].first(where: { !$0.isStill }) : catalog.shots[..<index].last(where: { !$0.isStill })
+        else { return }
+        refine(next.card)
         reveal += 1
     }
 
@@ -399,7 +433,7 @@ extension Reviewer {
 
     /// Split lines inside the footage of the shot being reframed.
     var splitLines: [SplitLine] {
-        guard let framing, let source = catalog.shot(framing.card)?.source.id else { return [] }
+        guard let framing, let source = catalog.shot(framing.card)?.source?.id else { return [] }
         let span = framing.trim.playableRange
         let times = store.project.segments.filter { $0.source == source }
             .compactMap(\.range?.timeRange).flatMap { [$0.start, $0.end] }
@@ -413,8 +447,8 @@ extension Reviewer {
 
     /// What other cards use of the same footage.
     var usedByOthers: [CMTimeRange] {
-        guard let framing, let source = catalog.shot(framing.card)?.source.id else { return [] }
-        return catalog.shots.filter { $0.card != framing.card && $0.source.id == source }.map(\.trim.sourceRange)
+        guard let framing, let source = catalog.shot(framing.card)?.source?.id else { return [] }
+        return catalog.shots.filter { $0.card != framing.card && $0.source?.id == source }.map(\.trim.sourceRange)
     }
 
     var framingWarning: String? {

@@ -2,18 +2,51 @@ import AVFoundation
 import Observation
 
 struct Soundtrack: Equatable {
-    var url: URL?
-    var original: Float = 0.3
+    /// Songs with the place of their file.
+    var songs: [Song] = []
+    var ducks: [Duck] = []
+    /// Levels for everything at once. Each shot and song has its own on top.
+    var original: Float = 1
     var music: Float = 1
     var transition = AudioTransition()
     var gains: [Int: Float] = [:]
+
+    var urls: [URL] { Array(Set(songs.compactMap(\.url))) }
+
+    /// What is left when only volumes change. While this stays the same, the film needs no new composition.
+    var structure: Soundtrack {
+        var plain = self
+        plain.ducks = []
+        plain.original = 1
+        plain.music = 1
+        plain.gains = gains.mapValues { $0 > 0 ? 1 : 0 }
+        for index in plain.songs.indices {
+            plain.songs[index].volume = 1
+            plain.songs[index].fadeIn = 0
+            plain.songs[index].fadeOut = 0
+        }
+        return plain
+    }
 }
 
 /// One picture in the film. A file may appear several times with different framing.
 struct TimelineShot: Hashable {
-    let file: MediaFile
+    /// Nil for a photo or a colour, which is drawn instead.
+    var file: MediaFile? = nil
     /// Nil plays the first two seconds.
     var trim: SlipTrim? = nil
+    var still: Still? = nil
+    /// Nil leaves bars beside a tall picture.
+    var portrait: Project.Portrait? = nil
+    var transition: Project.Transition? = nil
+    /// Words that start with this shot and may run on over the next ones.
+    var title: Still? = nil
+
+    /// The file that has to be there for this shot.
+    var url: URL? {
+        if case .photo(let url, _, _, _, _)? = still?.content { return url }
+        return file?.url
+    }
 }
 
 /// Keep the composition and mix usable by both AVPlayerItem and an export session.
@@ -34,26 +67,69 @@ struct Timeline {
                      geometry: geometry, frameCount: window.frameCount, playableRange: playable)
     }
 
-    static func build(shots: [TimelineShot], music: URL?,
-                      effects: RenderPlan.Effects = .init(), transition: AudioTransition = .init(),
-                      gains: [Int: Float] = [:]) async throws -> Timeline {
+    static func build(shots: [TimelineShot], sound: Soundtrack = .init(),
+                      effects: RenderPlan.Effects = .init()) async throws -> Timeline {
         var sources: [RenderPlan.SourceID: OriginalVideo] = [:]
         var clips: [RenderPlan.Clip] = []
+        func load(_ url: URL) async throws -> OriginalVideo {
+            if let loaded = sources[url.path] { return loaded }
+            let source = try await OriginalVideo.load(url: url)
+            sources[url.path] = source
+            return source
+        }
+        // A few at a time. The loop below finds them finished.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (index, still) in Set(shots.flatMap { [$0.still, $0.title] }.compactMap(\.self)).enumerated() {
+                if index >= 3 { try await group.next() }
+                group.addTask { _ = try await StillStore.shared.video(of: still) }
+            }
+            try await group.waitForAll()
+        }
         for shot in shots {
             try Task.checkCancellation()
-            let file = shot.file
-            let source: OriginalVideo
-            if let loaded = sources[file.url.path] { source = loaded }
-            else { source = try await OriginalVideo.load(url: file.url) }
-            sources[file.url.path] = source
-            clips.append(try clip(file: file, geometry: source.geometry,
-                                  ranges: source.playableTimeRanges, trim: shot.trim))
+            var next: RenderPlan.Clip
+            if let still = shot.still {
+                let url = try await StillStore.shared.video(of: still)
+                let source = try await load(url)
+                let whole = CMTimeRange(start: .zero, duration: RenderPlan.time(atFrame: still.length))
+                next = .init(sourceID: url.path,
+                             sourcePlaybackRange: CMTimeRange(start: RenderPlan.time(atFrame: Still.handle),
+                                                              duration: RenderPlan.time(atFrame: still.frames)),
+                             geometry: source.geometry, frameCount: still.frames, playableRange: whole)
+            } else if let file = shot.file {
+                let source = try await load(file.url)
+                next = try clip(file: file, geometry: source.geometry, ranges: source.playableTimeRanges, trim: shot.trim)
+                if source.geometry.isPortrait, let portrait = shot.portrait {
+                    next.fill = switch portrait.fill {
+                    case .blur: .blur
+                    case .crop: .crop(portrait.offset)
+                    case .black: .fit
+                    }
+                }
+            } else { continue }
+            next.transition = shot.transition
+            clips.append(next)
         }
         let plan = try RenderPlan(clips: clips, effects: effects)
+        var backdrops: [Int: OriginalVideo] = [:], titles: [VideoCompositionBuilder.Title] = []
+        for index in plan.segments.indices {
+            let segment = plan.videoSegment(at: index)
+            if segment.fill == .blur, let source = sources[segment.sourceID] {
+                let url = try await StillStore.shared.backdrop(of: source, segment.sourcePlaybackRange,
+                                                               frames: Int64(segment.outputFrames.count))
+                backdrops[index] = try await OriginalVideo.load(url: url)
+            }
+            if let title = shots[index].title {
+                let start = plan.segments[index].outputFrames.lowerBound
+                let video = try await OriginalVideo.load(url: try await StillStore.shared.video(of: title))
+                titles.append(.init(video: video, frames: start..<min(plan.frameCount, start + title.frames)))
+            }
+        }
         let composition = AVMutableComposition()
-        let video = try VideoCompositionBuilder.build(plan: plan, sources: sources, into: composition)
-        let audio = try await TimelineAudio.build(composition: composition, plan: plan,
-                                                  sources: sources, music: music, transition: transition, gains: gains)
+        let video = try VideoCompositionBuilder.build(plan: plan, sources: sources, backdrops: backdrops, titles: titles,
+                                                      into: composition)
+        let audio = try await TimelineAudio.build(composition: composition, plan: plan, sources: sources,
+                                                  songs: sound.songs, transition: sound.transition, gains: sound.gains)
         guard composition.duration == plan.duration else {
             throw VideoCompositionBuilder.BuildError.unexpectedDuration
         }
@@ -123,10 +199,9 @@ final class TimelinePlayback {
         close()
         pendingResume = resume
         let token = revision
-        let resources = [soundtrack.url].compactMap { $0 }.map(MediaFolderAccess.init)
+        let resources = soundtrack.urls.map(MediaFolderAccess.init)
         do {
-            let result = try await Timeline.build(shots: shots, music: soundtrack.url, effects: effects,
-                                                  transition: soundtrack.transition, gains: soundtrack.gains)
+            let result = try await Timeline.build(shots: shots, sound: soundtrack, effects: effects)
             guard token == revision, !Task.isCancelled else { return }
             let mix = await result.audio.previewMix(soundtrack)
             guard token == revision, !Task.isCancelled else { return }

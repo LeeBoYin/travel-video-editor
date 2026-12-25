@@ -1,10 +1,10 @@
 import CoreMedia
 import Foundation
 
-/// The edit decisions of one film (schema v5). The media stays in its folders and is never written to.
+/// The edit decisions of one film (schema v6). The media stays in its folders and is never written to.
 /// Value semantics keep undo, saving and validation on the same data.
 struct Project: Codable, Equatable {
-    static let currentVersion = 5
+    static let currentVersion = 6
 
     enum Mark: String, Codable { case unreviewed, keep, maybe, reject }
 
@@ -12,6 +12,8 @@ struct Project: Codable, Equatable {
     struct Folder: Codable, Equatable, Identifiable {
         var id = UUID()
         var name: String
+        /// The only videos of this folder the film uses. Nil uses all, also ones that arrive later.
+        var only: [String]?
     }
 
     /// Two folders may hold files with the same path, so a path alone does not identify a file.
@@ -28,9 +30,49 @@ struct Project: Codable, Equatable {
         var playable: [MediaRange]?
         /// Shooting time in whole seconds. Decides the order in the library and on an automatic board.
         var captured: Date?
+        /// Seconds added to `captured`, for a camera whose clock was wrong. Set for a whole folder or camera.
+        var shift: Int?
+        var info: Info?
 
+        /// Facts from the file. Reading it again gives the same, so undo leaves them alone.
+        struct Info: Codable, Hashable {
+            var camera: String?
+            var place: Place?
+            /// Seconds from GMT where it was filmed, when the camera wrote that down.
+            var zone: Int?
+            var portrait: Bool?
+            /// The camera wrote its local time as if it were GMT.
+            var localClock: Bool?
+        }
+
+        var time: Date? { captured.map { $0.addingTimeInterval(TimeInterval(shift ?? 0)) } }
         var path: String { location.path }
         var name: String { (path as NSString).lastPathComponent }
+    }
+
+    struct Place: Codable, Hashable {
+        var latitude: Double
+        var longitude: Double
+        var altitude: Double?
+    }
+
+    /// One recording of a watch or bike computer. Its points are read from the file, never saved.
+    struct Activity: Codable, Equatable, Identifiable {
+        var id = UUID()
+        var name: String
+        /// Nil means outside every folder of the project, found through a bookmark on this Mac.
+        var location: Location?
+        var sport: String?
+        var start: Date
+        var end: Date
+        /// Seconds from GMT, when the file says so.
+        var zone: Int?
+        var ignored: Bool?
+
+        /// The same outing, also from another file.
+        func covers(_ other: Self) -> Bool {
+            abs(start.timeIntervalSince(other.start)) < 5 && abs(end.timeIntervalSince(other.end)) < 5
+        }
     }
 
     /// A separately reviewable part of a source. Splitting adds segments, never files.
@@ -42,18 +84,76 @@ struct Project: Codable, Equatable {
         var mark = Mark.unreviewed
         /// Grows with every review, so the latest one can be taken back after reopening.
         var reviewed: Int?
+        /// Written by the user. Analysis never replaces these.
+        var title: String?
+        var tags: [String]?
+        var note: String?
     }
 
-    /// One use of a segment on the storyboard.
+    /// One place on the storyboard: part of a video, a photo, or a plain colour. Exactly one of the three.
     struct Card: Codable, Equatable, Identifiable {
+        enum Sound: String, Codable {
+            /// Only the music steps back. Volume and mute of the original stay as they are.
+            case originalOnly
+            /// The music goes down to 15% or to silence, and the original comes up to full.
+            case breathe, breatheSilent
+        }
+
         var id = UUID()
-        var segment: UUID
+        var segment: UUID?
+        var photo: Photo?
+        var color: String?
         /// Nil until the user frames the shot.
         var start: MediaTime?
         var length: Length?
         var needsAlign = false
         var volume = 0.3
         var muted = false
+        var sound: Sound?
+        /// How the film enters this card. Nil is a hard cut.
+        var transition: Transition?
+        /// Nil follows the project.
+        var portrait: Portrait?
+        /// Automatic length in seconds where there is no rhythm, from the feeling chosen when it was kept.
+        var slot: Double?
+    }
+
+    struct Transition: Codable, Equatable, Hashable {
+        /// `black` fades the shot before out and this one in. On the first card it only fades in.
+        enum Kind: String, Codable { case dissolve, black }
+        var kind: Kind
+        /// Output frames, half on each side of the cut.
+        var frames: Int64 = 30
+    }
+
+    /// How a picture taller than wide fills the film.
+    struct Portrait: Codable, Equatable, Hashable {
+        enum Fill: String, Codable, CaseIterable { case blur, crop, black }
+        var fill = Fill.blur
+        /// Where a crop looks, from the top 0 to the bottom 1.
+        var offset = 0.5
+    }
+
+    struct Photo: Codable, Equatable {
+        /// Names the bookmark of a photo outside every folder of the project.
+        var id = UUID()
+        var name: String
+        var location: Location?
+        /// Nil follows the project.
+        var style: PhotoStyle?
+        var caption: String?
+        var font: CaptionFont?
+    }
+
+    enum CaptionFont: String, Codable, CaseIterable { case sans, mono, serif }
+
+    struct PhotoStyle: Codable, Hashable {
+        enum Look: String, Codable, CaseIterable { case full, gallery, print, polaroid }
+        enum Motion: String, Codable, CaseIterable { case zoomIn, zoomOut, pan, still }
+        var look = Look.full
+        var motion = Motion.zoomIn
+        /// The thin ivory line of the gallery look.
+        var line = false
     }
 
     /// What the user asked for. Only `free` is protected when the rhythm changes.
@@ -67,6 +167,44 @@ struct Project: Codable, Equatable {
         var title: String?
         var order = Order.auto
         var cards: [UUID] = []
+        /// Footage filmed from here on belongs to this chapter, until the next one starts. Nil only takes what is put in.
+        var start: Date?
+        /// Made from times and tracks, and not touched since. Such chapters may be suggested again.
+        var suggested: Bool?
+        /// Only the original sound in the whole chapter. The cards keep their own settings.
+        var originalOnly: Bool?
+        var titleCard: TitleCard?
+        /// Mood the user confirmed or wrote, used for music.
+        var mood: String?
+    }
+
+    /// Text over the start of a chapter's first shot.
+    struct TitleCard: Codable, Equatable, Hashable {
+        /// Date, place or anything else under the name.
+        var detail: String?
+        var font = CaptionFont.sans
+    }
+
+    /// What the user wants of the film. Every answer may be missing, and none changes what was already arranged.
+    struct Brief: Codable, Equatable {
+        enum Length: String, Codable, CaseIterable { case one, three, long, open }
+        enum Audience: String, Codable, CaseIterable { case us, friends, everyone }
+        enum Feeling: String, Codable, CaseIterable { case calm, driven, playful, warm, plain }
+
+        /// A moment the user mentioned and confirmed.
+        struct Moment: Codable, Equatable, Identifiable {
+            var id = UUID()
+            var text: String
+            var chapter: UUID?
+        }
+
+        var length: Length?
+        var audience: Audience?
+        /// Two at most.
+        var feelings: [Feeling]?
+        /// The trip in one sentence, and the moments found in it. Not asked for yet.
+        var sentence: String?
+        var moments: [Moment]?
     }
 
     struct Track: Codable, Equatable, Identifiable {
@@ -75,6 +213,22 @@ struct Project: Codable, Equatable {
         /// Nil means outside every folder of the project, found through a bookmark on this Mac.
         var location: Location?
         var volume = 1.0
+        /// Name inside the project package, for music made for this film.
+        var file: String?
+        /// All in milliseconds of song time.
+        var duration: Int?
+        var start: Int?
+        var end: Int?
+        var fadeIn: Int?
+        var fadeOut: Int?
+        /// A whole number of bars that is played again, so a short song reaches its own ending later.
+        var extra: Extra?
+
+        struct Extra: Codable, Equatable {
+            var from: Int
+            var to: Int
+            var times = 1
+        }
     }
 
     struct MusicGroup: Codable, Equatable, Identifiable {
@@ -84,6 +238,23 @@ struct Project: Codable, Equatable {
         var tracks: [Track] = []
         /// Nil edits by seconds.
         var rhythm: Rhythm?
+        var title: String?
+        /// The song repeats until the pictures end. For editing before the length is known.
+        var loops: Bool?
+        /// How long songs of a list overlap, in milliseconds.
+        var overlap: Int?
+        /// Length of automatic shots without a rhythm.
+        var slotSeconds: Double?
+        /// What the music was before the final score replaced it.
+        var draft: Draft?
+        /// Wishes for the score, in the user's words.
+        var style: String?
+
+        struct Draft: Codable, Equatable {
+            var tracks: [Track]
+            var rhythm: Rhythm?
+            var loops: Bool?
+        }
     }
 
     enum Node: Equatable { case chapter(UUID), group(UUID) }
@@ -98,6 +269,17 @@ struct Project: Codable, Equatable {
     var chapters: [Chapter]
     var musicGroups: [MusicGroup] = []
     var arrangement: [Node]
+    var activities: [Activity] = []
+    /// Seconds from GMT for every date shown and every day counted. Nil follows the footage.
+    var zone: Int?
+    var portrait: Portrait?
+    var photoStyle: PhotoStyle?
+    var captionFont: CaptionFont?
+    /// The film ends by fading to black.
+    var fadesOut: Bool?
+    var brief: Brief?
+    /// Crossfade of the original sound at cuts, in milliseconds. Nil uses the default, 0 cuts hard.
+    var soundJoin: Int?
 
     init() {
         let chapter = Chapter()
@@ -211,9 +393,19 @@ extension Project {
         decoder.dateDecodingStrategy = .iso8601
         let version = try decoder.decode(Header.self, from: data).schemaVersion
         guard version <= Self.currentVersion else { throw FormatError.newer(version) }
-        guard version == Self.currentVersion else { throw FormatError.unsupported(version) }
-        self = try decoder.decode(Project.self, from: data)
+        guard version >= 5 else { throw FormatError.unsupported(version) }
+        self = try decoder.decode(Project.self, from: version == 5 ? Self.migratingV5(data) : data)
         try validate()
+    }
+
+    /// Everything new in v6 is optional except the list of activities.
+    private static func migratingV5(_ data: Data) throws -> Data {
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw FormatError.broken("無法讀取")
+        }
+        root["schemaVersion"] = 6
+        root["activities"] = [Any]()
+        return try JSONSerialization.data(withJSONObject: root)
     }
 
     func encoded() throws -> Data {
@@ -256,6 +448,8 @@ extension Project {
         let chapterIDs = try unique(chapters, "章節")
         let groupIDs = try unique(musicGroups, "配樂群組")
         _ = try unique(musicGroups.flatMap(\.tracks), "歌曲")
+        _ = try unique(activities, "活動記錄")
+        try require(activities.allSatisfy { ($0.location.map(inFolder) ?? true) && $0.start <= $0.end }, "活動記錄無效")
 
         try require(Set(sources.map(\.location)).count == sources.count, "來源路徑重複")
         try require(sources.allSatisfy { inFolder($0.location) && ($0.playable ?? []).allSatisfy(valid) }, "來源無效")
@@ -265,9 +459,13 @@ extension Project {
             try require(ranges.count == parts.count && zip(ranges, ranges.dropFirst()).allSatisfy { $0.end <= $1.start },
                         "子素材重疊")
         }
-        try require(cards.allSatisfy { segmentIDs.contains($0.segment) && positive($0.length)
-            && (0...1).contains($0.volume) }, "卡片無效")
-        try require(Set(cards.map(\.segment)) == Set(segments.filter { $0.mark == .keep }.map(\.id)), "留用與故事板不符")
+        try require(cards.allSatisfy { card in
+            let contents = [card.segment != nil, card.photo != nil, card.color != nil].filter { $0 }.count
+            return contents == 1 && (card.segment.map(segmentIDs.contains) ?? true) && positive(card.length)
+                && (0...1).contains(card.volume) && (card.photo?.location.map(inFolder) ?? true)
+                && (card.transition.map { (2...180).contains($0.frames) } ?? true)
+        }, "卡片無效")
+        try require(Set(cards.compactMap(\.segment)) == Set(segments.filter { $0.mark == .keep }.map(\.id)), "留用與故事板不符")
 
         let placed = chapters.flatMap(\.cards)
         try require(!chapters.isEmpty && placed.count == cardIDs.count && Set(placed) == cardIDs, "卡片與章節不符")
@@ -281,8 +479,12 @@ extension Project {
         arrangedChapters += musicGroups.flatMap(\.chapters)
         try require(arrangedChapters.count == chapterIDs.count && Set(arrangedChapters) == chapterIDs, "章節與片序不符")
         try require(arrangedGroups.count == groupIDs.count && Set(arrangedGroups) == groupIDs, "配樂群組與片序不符")
-        try require(musicGroups.flatMap(\.tracks).allSatisfy { ($0.location.map(inFolder) ?? true)
-            && (0...1).contains($0.volume) }, "歌曲無效")
+        try require(musicGroups.flatMap(\.tracks).allSatisfy { track in
+            let start = track.start ?? 0
+            return (track.location.map(inFolder) ?? true) && (0...1).contains(track.volume)
+                && track.file?.contains("/") != true && start >= 0 && (track.end.map { $0 > start } ?? true)
+                && (track.extra.map { $0.from >= 0 && $0.to > $0.from && (1...20).contains($0.times) } ?? true)
+        }, "歌曲無效")
         try require(musicGroups.compactMap(\.rhythm).allSatisfy(\.isValid), "節奏無效")
     }
 }
@@ -294,117 +496,8 @@ extension Project.Source {
     }
 
     func isEarlier(than other: Self) -> Bool {
-        let (a, b) = (captured ?? .distantFuture, other.captured ?? .distantFuture)
+        let (a, b) = (time ?? .distantFuture, other.time ?? .distantFuture)
         return a == b ? path.utf8.lexicographicallyPrecedes(other.path.utf8) : a < b
     }
 }
 
-// MARK: - Edits
-
-extension Project {
-    /// Adds new files as unreviewed and follows files that moved, also to another folder.
-    /// Missing sources stay, with their edits, until the user relinks them.
-    mutating func merge(_ files: [MediaFile]) {
-        let found = Set(files.map(\.location))
-        let known = Set(sources.map(\.location))
-        var fresh = files.filter { !known.contains($0.location) }
-        let missing = sources.indices.filter { !found.contains(sources[$0].location) }
-
-        // Relink only one-to-one matches. Anything ambiguous is left for the user.
-        let moves = missing.compactMap { index -> (Int, MediaFile)? in
-            let options = fresh.filter { sources[index].matches($0) }
-            guard options.count == 1, missing.filter({ sources[$0].matches(options[0]) }).count == 1 else { return nil }
-            return (index, options[0])
-        }
-        for (index, file) in moves {
-            sources[index].location = file.location
-            fresh.removeAll { $0 == file }
-        }
-        let captured = Dictionary(files.map { ($0.location, $0.captured) }) { first, _ in first }
-        for index in sources.indices where sources[index].captured == nil {
-            sources[index].captured = captured[sources[index].location] ?? nil
-        }
-        for file in fresh {
-            let source = Source(location: file.location, fileSize: file.fileSize, captured: file.captured)
-            sources.append(source)
-            segments.append(Segment(source: source.id))
-        }
-    }
-
-    /// Forgets folders that nothing refers to any more. `linked` ones stay, as files may still arrive there.
-    mutating func dropUnusedFolders(except linked: Set<UUID>) {
-        let used = Set(sources.map(\.location.folder) + musicGroups.flatMap(\.tracks).compactMap(\.location?.folder))
-        folders.removeAll { !linked.contains($0.id) && !used.contains($0.id) }
-    }
-
-    /// Keep places one card on the board, by shooting time until the user arranges cards by hand.
-    /// Any other mark takes the cards off the board.
-    mutating func mark(_ segment: UUID, as mark: Mark) {
-        guard let index = segments.firstIndex(where: { $0.id == segment }), segments[index].mark != mark else { return }
-        segments[index].mark = mark
-        segments[index].reviewed = mark == .unreviewed ? nil : (segments.compactMap(\.reviewed).max() ?? 0) + 1
-        if mark == .keep {
-            let card = Card(segment: segment)
-            cards.append(card)
-            let later = chapters[0].order == .auto ? firstCard(after: card.id) : nil
-            chapters[0].cards.insert(card.id, at: later ?? chapters[0].cards.count)
-        } else {
-            let removed = Set(cards.filter { $0.segment == segment }.map(\.id))
-            cards.removeAll { removed.contains($0.id) }
-            for i in chapters.indices { chapters[i].cards.removeAll(where: removed.contains) }
-        }
-    }
-
-    private func firstCard(after card: UUID) -> Int? {
-        let places = shootingPlaces()
-        guard let new = places[card] else { return nil }
-        return chapters[0].cards.firstIndex { places[$0].map { new < $0 } ?? false }
-    }
-
-    /// Framing a shot also keeps it.
-    mutating func setTrim(_ trim: SlipTrim, for segment: UUID) {
-        guard let segment = segments.first(where: { $0.id == segment }),
-              let source = sources.firstIndex(where: { $0.id == segment.source }) else { return }
-        let span = MediaRange(trim.playableRange)
-        if sources[source].playable?.contains(span) != true {
-            sources[source].playable = (sources[source].playable ?? []) + [span]
-        }
-        mark(segment.id, as: .keep)
-        let current = shots.first { shot in cards.contains { $0.id == shot.card && $0.segment == segment.id } }
-        guard let card = cards.firstIndex(where: { $0.segment == segment.id }) else { return }
-        // Sliding keeps the length the user asked for. Only a new length replaces it.
-        if cards[card].start == nil || current?.frames != trim.frameCount {
-            cards[card].length = .seconds(MediaTime(trim.sourceRange.duration))
-            cards[card].needsAlign = rhythm != nil
-        }
-        cards[card].start = MediaTime(trim.sourceRange.start)
-    }
-
-    /// Media facts are not edits, so undo must not drop them.
-    mutating func copyMedia(from other: Project) {
-        let known = Dictionary(uniqueKeysWithValues: other.sources.map { ($0.id, $0.playable) })
-        for index in sources.indices where sources[index].playable == nil {
-            sources[index].playable = known[sources[index].id] ?? nil
-        }
-    }
-
-    /// The single song available before chapters and playlists exist.
-    var song: Track? { musicGroups.first?.tracks.first }
-
-    /// Removing the song keeps the rhythm, so the cut stays as it was.
-    mutating func setMusic(_ track: Track?, rhythm: Rhythm?) {
-        if track == nil, rhythm == nil {
-            guard let group = musicGroups.first else { return }
-            arrangement = arrangement.flatMap { $0 == .group(group.id) ? group.chapters.map(Node.chapter) : [$0] }
-            musicGroups.removeFirst()
-            return
-        }
-        if musicGroups.isEmpty {
-            let group = MusicGroup(chapters: chapters.map(\.id))
-            musicGroups = [group]
-            arrangement = [.group(group.id)]
-        }
-        musicGroups[0].tracks = track.map { [$0] } ?? []
-        musicGroups[0].rhythm = rhythm
-    }
-}

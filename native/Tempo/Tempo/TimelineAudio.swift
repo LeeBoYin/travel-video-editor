@@ -5,7 +5,8 @@ import AVFoundation
 struct TimelineAudio {
     let plan: AudioTransitionPlan
     private let originals: [Int: AVCompositionTrack]
-    private let musicTrack: AVCompositionTrack?
+    private let lanes: [Int: AVCompositionTrack]
+    private let songs: [Song]
 
     enum BuildError: LocalizedError {
         case cannotCreateTrack
@@ -20,10 +21,10 @@ struct TimelineAudio {
     }
 
     static func build(composition: AVMutableComposition, plan: RenderPlan,
-                      sources: [RenderPlan.SourceID: OriginalVideo], music: URL?,
+                      sources: [RenderPlan.SourceID: OriginalVideo], songs: [Song] = [],
                       transition: AudioTransition = .init(), gains: [Int: Float] = [:]) async throws -> TimelineAudio {
         var originals: [Int: AVMutableCompositionTrack] = [:]
-        var musicTrack: AVMutableCompositionTrack?
+        var lanes: [Int: AVMutableCompositionTrack] = [:]
 
         func addTrack() throws -> AVMutableCompositionTrack {
             guard let track = composition.addMutableTrack(withMediaType: .audio,
@@ -59,32 +60,46 @@ struct TimelineAudio {
             originals[lane] = track
         }
 
-        if let music {
+        // Independent of the cuts. Songs that follow each other take turns, so they can overlap.
+        // A track is unusable once its asset is gone, so both are kept.
+        var music: [URL: (asset: AVAsset, track: AVAssetTrack, spans: [CMTimeRange])] = [:]
+        for (index, song) in songs.enumerated() {
             try Task.checkCancellation()
-            let asset = AVURLAsset(url: music, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            guard let audio = try await preferredTrack(in: asset) else { throw BuildError.noMusic }
-            let spans = try await playableSpans(of: audio)
-            guard let start = spans.first?.start else { throw BuildError.noMusic }
-            let window = CMTimeRange(start: start, duration: plan.duration)
-            let track = try addTrack()
-            // Independent of the cuts. A shorter song plays once, then falls silent.
+            guard let url = song.url else { continue }
+            if music[url] == nil {
+                let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                guard let audio = try await preferredTrack(in: asset) else { throw BuildError.noMusic }
+                music[url] = (asset, audio, try await playableSpans(of: audio))
+            }
+            guard let (_, audio, spans) = music[url], let first = spans.first?.start else { throw BuildError.noMusic }
+            let start = time(song.start), from = first + time(song.source.lowerBound)
+            let window = CMTimeRange(start: from, end: from + min(time(song.source.count), plan.duration - start))
+            guard start < plan.duration else { continue }
+            let track = try lanes[index % 2] ?? addTrack()
+            lanes[index % 2] = track
             for span in spans {
                 let range = span.intersection(window)
                 guard range.isValid, range.duration > .zero else { continue }
-                try track.insertTimeRange(range, of: audio, at: range.start - start)
+                try track.insertTimeRange(range, of: audio, at: start + range.start - from)
             }
-            musicTrack = track
         }
         guard composition.duration <= plan.duration else { throw VideoCompositionBuilder.BuildError.unexpectedDuration }
-        return TimelineAudio(plan: audioPlan, originals: originals, musicTrack: musicTrack)
+        return TimelineAudio(plan: audioPlan, originals: originals, lanes: lanes, songs: songs)
     }
+
+    private static func time(_ milliseconds: Int) -> CMTime { CMTime(value: Int64(milliseconds), timescale: 1000) }
 
     // Constructing hundreds of AVFoundation ramps can take several display frames.
     nonisolated func previewMix(_ settings: Soundtrack) async -> AVAudioMix {
-        mix(original: settings.original, music: settings.music)
+        mix(settings)
     }
 
-    func mix(original: Float, music: Float) -> AVAudioMix {
+    func mix(_ settings: Soundtrack) -> AVAudioMix {
+        mix(original: settings.original, music: settings.music, songs: settings.songs, ducks: settings.ducks, gains: settings.gains)
+    }
+
+    /// `songs` and `gains` may bring new volumes for what was built. Nil keeps the ones it was built with.
+    func mix(original: Float, music: Float, songs changed: [Song]? = nil, ducks: [Duck] = [], gains: [Int: Float]? = nil) -> AVAudioMix {
         let mix = AVMutableAudioMix()
         let level = min(max(original, 0), 1)
         var parameters: [AVAudioMixInputParameters] = []
@@ -97,7 +112,7 @@ struct TimelineAudio {
                 input.setVolume(0, at: .zero)
             }
             for piece in pieces {
-                let gain = level * piece.gain
+                let gain = level * (gains?[piece.index] ?? piece.gain)
                 if let range = piece.fadeIn {
                     ramp(input, range: range, gain: gain, rising: true)
                     if range.end < (piece.fadeOut?.start ?? piece.output.end) {
@@ -113,13 +128,44 @@ struct TimelineAudio {
             }
             parameters.append(input)
         }
-        if let musicTrack {
-            let input = AVMutableAudioMixInputParameters(track: musicTrack)
-            input.setVolume(min(max(music, 0), 1), at: .zero)
+        let songs = changed.flatMap { $0.count == songs.count ? $0 : nil } ?? songs, ducks = Duck.merged(ducks)
+        for lane in lanes.keys.sorted() {
+            let input = AVMutableAudioMixInputParameters(track: lanes[lane])
+            let own = songs.enumerated().filter { $0.offset % 2 == lane }.map(\.element)
+            if let first = own.first, first.start > 0 { input.setVolume(0, at: .zero) }
+            for song in own { envelope(input, song, min(max(music, 0), 1), ducks) }
             parameters.append(input)
         }
         mix.inputParameters = parameters
         return mix
+    }
+
+    /// Fades, joins and places where the music steps back become one line of straight pieces.
+    private func envelope(_ input: AVMutableAudioMixInputParameters, _ song: Song, _ level: Float, _ ducks: [Duck]) {
+        var points: Set<Int> = [song.start, song.end]
+        for step in 0...8 {
+            if song.fadeIn > 0 { points.insert(song.start + song.fadeIn * step / 8) }
+            if song.fadeOut > 0 { points.insert(song.end - song.fadeOut * step / 8) }
+        }
+        for duck in ducks {
+            points.formUnion([duck.range.lowerBound - Duck.fade, duck.range.lowerBound,
+                              duck.range.upperBound, duck.range.upperBound + Duck.fade])
+        }
+        func volume(_ time: Int) -> Float {
+            var part = 1.0
+            if song.fadeIn > 0 { part = min(part, Double(time - song.start) / Double(song.fadeIn)) }
+            if song.fadeOut > 0 { part = min(part, Double(song.end - time) / Double(song.fadeOut)) }
+            return level * song.volume * Float(sin(max(0, part) * .pi / 2)) * Duck.level(ducks, at: time)
+        }
+        let line = points.filter { $0 >= song.start && $0 <= song.end }.sorted()
+        input.setVolume(volume(song.start), at: Self.time(song.start))
+        for (from, to) in zip(line, line.dropFirst()) {
+            let (a, b) = (volume(from), volume(to))
+            if abs(a - b) < 0.0005 { input.setVolume(a, at: Self.time(from)) } else {
+                input.setVolumeRamp(fromStartVolume: a, toEndVolume: b,
+                                    timeRange: CMTimeRange(start: Self.time(from), end: Self.time(to)))
+            }
+        }
     }
 
     private func ramp(_ input: AVMutableAudioMixInputParameters, range: CMTimeRange,

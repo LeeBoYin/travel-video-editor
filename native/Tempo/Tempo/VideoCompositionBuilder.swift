@@ -220,9 +220,17 @@ enum VideoCompositionBuilder {
         try build(plan: plan, sources: sources, into: AVMutableComposition())
     }
 
+    /// Text over the film, on a clear background.
+    struct Title {
+        let video: OriginalVideo
+        let frames: Range<Int64>
+    }
+
+    /// `backdrops` are blurred copies that stand beside tall pictures, as long as the shot with its dissolves.
     static func build(plan: RenderPlan, sources: [RenderPlan.SourceID: OriginalVideo],
+                      backdrops: [Int: OriginalVideo] = [:], titles: [Title] = [],
                       into composition: AVMutableComposition) throws -> Result {
-        let tracks = try (0..<(plan.dissolveCuts.isEmpty ? 1 : 2)).map { _ in
+        func addTrack() throws -> AVMutableCompositionTrack {
             guard let track = composition.addMutableTrack(withMediaType: .video,
                                                           preferredTrackID: kCMPersistentTrackID_Invalid) else {
                 throw BuildError.cannotCreateVideoTrack
@@ -230,6 +238,8 @@ enum VideoCompositionBuilder {
             track.naturalTimeScale = RenderPlan.framesPerSecond
             return track
         }
+        let tracks = try (0..<(plan.dissolveCuts.isEmpty ? 1 : 2)).map { _ in try addTrack() }
+        var behind: [Int: AVMutableCompositionTrack] = [:]
         let shots = try plan.segments.indices.map { index in
             try Task.checkCancellation()
             let segment = plan.videoSegment(at: index)
@@ -241,8 +251,25 @@ enum VideoCompositionBuilder {
             }
             let track = tracks[index % tracks.count]
             try track.insertTimeRange(segment.sourcePlaybackRange, of: source.track, at: segment.outputRange.start)
-            let bounds = CGRect(origin: .zero, size: source.geometry.naturalSize).applying(segment.transform)
-            return Shot(track: track, segment: segment, bounds: bounds)
+            let canvas = CGRect(origin: .zero, size: RenderPlan.renderSize)
+            let bounds = CGRect(origin: .zero, size: source.geometry.naturalSize).applying(segment.transform).intersection(canvas)
+            var tiles = [Tile(track: track, transform: segment.transform, rect: bounds)]
+            if let backdrop = backdrops[index] {
+                let lane = index % tracks.count
+                let track = try behind[lane] ?? addTrack()
+                behind[lane] = track
+                try track.insertTimeRange(CMTimeRange(start: .zero, duration: segment.outputRange.duration),
+                                          of: backdrop.track, at: segment.outputRange.start)
+                let size = backdrop.geometry.naturalSize
+                let transform = CGAffineTransform(scaleX: canvas.width / size.width, y: canvas.height / size.height)
+                // Only what the picture leaves free. The strips never lie under it, so both fade as one image.
+                for strip in [CGRect(x: 0, y: 0, width: bounds.minX, height: canvas.height),
+                              CGRect(x: bounds.maxX, y: 0, width: canvas.width - bounds.maxX, height: canvas.height)]
+                where strip.width >= 1 {
+                    tiles.append(Tile(track: track, transform: transform, rect: strip, cropped: true))
+                }
+            }
+            return Shot(segment: segment, bounds: tiles.count > 1 ? canvas : bounds, tiles: tiles)
         }
 
         let warmUps = tracks.indices.compactMap { lane in
@@ -261,22 +288,39 @@ enum VideoCompositionBuilder {
             let soloEnd = next?.segment.outputRange.start ?? end
             if cursor < soloEnd {
                 let range = CMTimeRange(start: cursor, end: soloEnd)
-                let layer = shot.layer(at: cursor)
-                if index == 0, plan.fadeInFrames > 0 {
-                    layer.setOpacityRamp(fromStartOpacity: 0, toEndOpacity: 1,
-                                         timeRange: .init(start: .zero, duration: RenderPlan.time(atFrame: plan.fadeInFrames)))
+                let layers = shot.layers(at: cursor), frames = plan.segments[index].outputFrames
+                let opening = index == 0 ? plan.fadeInFrames : plan.blackCuts[frames.lowerBound]?.into ?? 0
+                let closing = next == nil ? plan.fadeOutFrames : plan.blackCuts[frames.upperBound]?.out ?? 0
+                for layer in layers {
+                    if opening > 0 {
+                        layer.setOpacityRamp(fromStartOpacity: 0, toEndOpacity: 1,
+                                             timeRange: .init(start: RenderPlan.time(atFrame: frames.lowerBound),
+                                                              duration: RenderPlan.time(atFrame: opening)))
+                    }
+                    if closing > 0 {
+                        layer.setOpacityRamp(fromStartOpacity: 1, toEndOpacity: 0,
+                                             timeRange: .init(start: RenderPlan.time(atFrame: frames.upperBound - closing),
+                                                              duration: RenderPlan.time(atFrame: closing)))
+                    }
                 }
-                if next == nil, plan.fadeOutFrames > 0 {
-                    let start = RenderPlan.time(atFrame: plan.frameCount - plan.fadeOutFrames)
-                    layer.setOpacityRamp(fromStartOpacity: 1, toEndOpacity: 0, timeRange: .init(start: start, end: end))
-                }
-                instructions.append(instruction(range, layers: [layer]))
+                instructions.append(instruction(range, layers: layers))
             }
             if let next, soloEnd < end {
                 let range = CMTimeRange(start: soloEnd, end: end)
                 instructions.append(instruction(range, layers: dissolve(from: shot, to: next, over: range)))
             }
             cursor = end
+        }
+        if !titles.isEmpty {
+            let track = try addTrack()
+            for title in titles {
+                let range = CMTimeRange(start: RenderPlan.time(atFrame: title.frames.lowerBound),
+                                        duration: RenderPlan.time(atFrame: Int64(title.frames.count)))
+                try track.insertTimeRange(CMTimeRange(start: .zero, duration: range.duration), of: title.video.track, at: range.start)
+                for instruction in instructions where !instruction.timeRange.intersection(range).isEmpty {
+                    instruction.layerInstructions.insert(AVMutableVideoCompositionLayerInstruction(assetTrack: track), at: 0)
+                }
+            }
         }
         guard composition.duration == plan.duration else { throw BuildError.unexpectedDuration }
 
@@ -291,18 +335,31 @@ enum VideoCompositionBuilder {
         return Result(composition: composition, videoComposition: video, warmUps: warmUps)
     }
 
-    private struct Shot {
+    /// A part of the picture. The tiles of a shot never overlap.
+    private struct Tile {
         let track: AVCompositionTrack
+        let transform: CGAffineTransform
+        let rect: CGRect
+        var cropped = false
+
+        /// Nil when nothing of the tile lies inside `area`.
+        func layer(at time: CMTime, in area: CGRect? = nil) -> AVMutableVideoCompositionLayerInstruction? {
+            let shown = area.map(rect.intersection) ?? rect
+            guard !shown.isNull, shown.width > 0, shown.height > 0 else { return nil }
+            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+            layer.setTransform(transform, at: time)
+            if cropped || shown != rect { layer.setCropRectangle(shown.applying(transform.inverted()), at: time) }
+            return layer
+        }
+    }
+
+    private struct Shot {
         let segment: RenderPlan.Segment
         let bounds: CGRect
+        let tiles: [Tile]
 
-        func layer(at time: CMTime, crop: CGRect? = nil) -> AVMutableVideoCompositionLayerInstruction {
-            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
-            layer.setTransform(segment.transform, at: time)
-            if let crop {
-                layer.setCropRectangle(crop.applying(segment.transform.inverted()), at: time)
-            }
-            return layer
+        func layers(at time: CMTime, in area: CGRect? = nil) -> [AVMutableVideoCompositionLayerInstruction] {
+            tiles.compactMap { $0.layer(at: time, in: area) }
         }
     }
 
@@ -322,12 +379,14 @@ enum VideoCompositionBuilder {
         let fadeIn = incoming.bounds.contains(outgoing.bounds)
         let front = fadeIn ? incoming : outgoing
         let rear = fadeIn ? outgoing : incoming
-        let top = front.layer(at: range.start)
-        top.setOpacityRamp(fromStartOpacity: fadeIn ? 0 : 1, toEndOpacity: fadeIn ? 1 : 0, timeRange: range)
+        let top = front.layers(at: range.start)
+        for layer in top {
+            layer.setOpacityRamp(fromStartOpacity: fadeIn ? 0 : 1, toEndOpacity: fadeIn ? 1 : 0, timeRange: range)
+        }
         let common = rear.bounds.intersection(front.bounds)
-        if common == rear.bounds { return [top, rear.layer(at: range.start)] }
+        if common == rear.bounds { return top + rear.layers(at: range.start) }
 
-        var layers = [top, rear.layer(at: range.start, crop: common)]
+        var layers = top + rear.layers(at: range.start, in: common)
         var remainder = rear.bounds
         for edge in [CGRectEdge.minXEdge, .maxXEdge, .minYEdge, .maxYEdge] {
             let amount: CGFloat
@@ -340,9 +399,10 @@ enum VideoCompositionBuilder {
             guard amount > 0 else { continue }
             let (strip, rest) = remainder.divided(atDistance: amount, from: edge)
             remainder = rest
-            let layer = rear.layer(at: range.start, crop: strip)
-            layer.setOpacityRamp(fromStartOpacity: 0, toEndOpacity: 1, timeRange: range)
-            layers.append(layer)
+            for layer in rear.layers(at: range.start, in: strip) {
+                layer.setOpacityRamp(fromStartOpacity: 0, toEndOpacity: 1, timeRange: range)
+                layers.append(layer)
+            }
         }
         return layers
     }

@@ -5,6 +5,7 @@ import SwiftUI
 struct RefineView: View {
     let reviewer: Reviewer
     @State private var zoom = 1.0
+    @State private var pinched: Double?
 
     var body: some View {
         if let framing = reviewer.framing {
@@ -15,6 +16,13 @@ struct RefineView: View {
                 if let clip = reviewer.store.catalog.clip(ofCard: framing.card), let file = clip.file {
                     FramingStrip(reviewer: reviewer, framing: framing, file: file, zoom: zoom)
                         .frame(height: 72)
+                        .simultaneousGesture(MagnifyGesture()
+                            .onChanged { pinch in
+                                let start = pinched ?? zoom
+                                pinched = start
+                                zoom = min(max(start * pinch.magnification, 1), 12)
+                            }
+                            .onEnded { _ in pinched = nil })
                 }
             }
             .padding(12)
@@ -28,7 +36,7 @@ struct RefineView: View {
         return HStack(spacing: 8) {
             Text("精修").font(.headline)
             Text("故事板第 \(clip?.position ?? 0) 段").monospacedDigit()
-            Text("#\(clip?.number ?? "") \(clip?.name ?? "")").foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.middle)
+            Text("#\(clip?.number ?? "") \(clip?.title ?? "")").foregroundStyle(Theme.secondary).lineLimit(1).help(clip?.name ?? "")
             if let warning = reviewer.framingWarning {
                 Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -53,7 +61,7 @@ struct RefineView: View {
                 ForEach([1, 2, 4, 6, 8, 12, 16], id: \.self) { count in
                     Button("\(count) 拍") { reviewer.setFramingBeats(count) }
                 }
-            } label: { Text(framing.beats.map { "\($0) 拍" } ?? (framing.isFree ? "Free" : "秒數")).monospacedDigit() }
+            } label: { Text(framing.beats.map { "\($0) 拍" } ?? (framing.isFree ? "自由" : "秒數")).monospacedDigit() }
                 .menuStyle(.button).fixedSize()
                 .disabled(!framing.hasRhythm)
                 .accessibilityLabel("拍數")
@@ -171,5 +179,26 @@ private struct FramingStrip: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+struct WheelInput: NSViewRepresentable {
+    let move: (Int64) -> Void
+    func makeNSView(context: Context) -> WheelView { WheelView() }
+    func updateNSView(_ view: WheelView, context: Context) { view.move = move }
+
+    final class WheelView: NSView {
+        var move: ((Int64) -> Void)?
+        private var remainder: CGFloat = 0
+
+        override func scrollWheel(with event: NSEvent) {
+            let x = event.scrollingDeltaX, y = event.scrollingDeltaY
+            remainder -= (abs(x) > abs(y) ? x : y) * (event.hasPreciseScrollingDeltas ? 0.25 : 6)
+            let frames = Int64(remainder)
+            if frames != 0 {
+                remainder -= CGFloat(frames)
+                move?(frames)
+            }
+        }
     }
 }

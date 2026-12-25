@@ -6,6 +6,7 @@ struct PickView: View {
     @Bindable var reviewer: Reviewer
     @State private var tileSize = 200.0
     @State private var rowHeight = 72.0
+    @State private var pinched: Double?
 
     var body: some View {
         HSplitView {
@@ -48,12 +49,15 @@ struct PickView: View {
                     .accessibilityAddTraits(reviewer.filter == filter ? .isSelected : [])
                 }
                 Spacer(minLength: 0)
+                NarrowMenu(reviewer: reviewer)
+                IntoMenu(reviewer: reviewer)
             }
             HStack(spacing: 10) {
                 ProgressView(value: Double(catalog.reviewed), total: Double(max(1, catalog.clips.count)))
                     .frame(maxWidth: 160)
                 Text("已審 \(catalog.reviewed)／\(catalog.clips.count)")
                     .font(.caption).monospacedDigit().foregroundStyle(Theme.secondary)
+                KeptLength(store: reviewer.store)
                 Spacer(minLength: 0)
                 Image(systemName: "photo").font(.system(size: 9)).foregroundStyle(Theme.secondary)
                 if reviewer.layout == .grid {
@@ -76,10 +80,12 @@ struct PickView: View {
     private var empty: some View {
         let kept = reviewer.store.catalog.counts[.keep] ?? 0
         return ContentUnavailableView {
-            Label(reviewer.filter == .unreviewed ? "都審完了" : "沒有\(reviewer.filter.name)的素材",
+            Label(!reviewer.narrowing.isEmpty ? "沒有符合篩選的素材" : reviewer.filter == .unreviewed ? "都審完了" : "沒有\(reviewer.filter.name)的素材",
                   systemImage: reviewer.filter == .unreviewed ? "checkmark.circle" : "film")
         } actions: {
-            if reviewer.filter == .unreviewed, kept > 0 {
+            if !reviewer.narrowing.isEmpty {
+                Button("清除篩選") { reviewer.narrow(.init()) }
+            } else if reviewer.filter == .unreviewed, kept > 0 {
                 Button("看留用的 \(kept) 段") { reviewer.setFilter(.keep) }
             }
         }
@@ -100,6 +106,14 @@ struct PickView: View {
                     }
                     .padding(12)
                 }
+                .simultaneousGesture(MagnifyGesture()
+                    .onChanged { pinch in
+                        let start = pinched ?? (reviewer.layout == .grid ? tileSize : rowHeight)
+                        pinched = start
+                        if reviewer.layout == .grid { tileSize = min(max(start * pinch.magnification, 120), 380) }
+                        else { rowHeight = min(max(start * pinch.magnification, 44), 160) }
+                    }
+                    .onEnded { _ in pinched = nil })
                 .onChange(of: reviewer.reveal) {
                     if case .clip(let id) = reviewer.focus { scroll.scrollTo(id) }
                 }
@@ -115,7 +129,7 @@ struct PickView: View {
 /// The letters sit next to each other for one hand. The key position is used when an input method
 /// such as Zhuyin gives the key another character.
 enum Key {
-    case back, reject, maybe, keep, split, play, confirm, cancel, refine, previous, next, all
+    case back, reject, maybe, keep, split, play, confirm, cancel, refine, previous, next, all, note, delete, shorter, longer
 
     init?(_ event: NSEvent) {
         switch event.keyCode {
@@ -123,11 +137,14 @@ enum Key {
         case 53: self = .cancel; return
         case 33: self = .previous; return
         case 30: self = .next; return
+        case 51, 117: self = .delete; return
+        case 27, 78: self = .shorter; return
+        case 24, 69: self = .longer; return
         default: break
         }
         let typed = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let latin = typed.unicodeScalars.first.map { ("a"..."z").contains($0) } ?? false
-        let letter = latin ? typed : [0: "a", 1: "s", 6: "z", 7: "x", 8: "c", 9: "v", 14: "e", 49: " "][event.keyCode]
+        let letter = latin ? typed : [0: "a", 1: "s", 6: "z", 7: "x", 8: "c", 9: "v", 14: "e", 45: "n", 49: " "][event.keyCode]
         switch letter {
         case "z": self = .back
         case "x": self = .reject
@@ -136,6 +153,7 @@ enum Key {
         case "s": self = .split
         case "e": self = .refine
         case "a": self = .all
+        case "n": self = .note
         case " ": self = .play
         default: return nil
         }
@@ -215,7 +233,7 @@ struct ClipTile: View {
                 .allowsHitTesting(false)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(clip.number) \(clip.name)，\(clip.mark.name)")
+        .accessibilityLabel("\(clip.number) \(clip.title)，\(clip.mark.name)")
         .accessibilityAddTraits(focused ? .isSelected : [])
         .contextMenu { menu }
     }
@@ -230,6 +248,8 @@ struct ClipTile: View {
                 reviewer.perform { reviewer.splitPointed(clip.id) }
             }
         }
+        Button("標題與註記　N") { reviewer.sheet = .note(clip.id) }
+        if reviewer.store.catalog.stack(of: clip.id) != nil, reviewer.stacks { Button("展開或收合相似畫面") { reviewer.toggleStack(clip.id) } }
         Divider()
         ForEach([Project.Mark.keep, .maybe, .reject, .unreviewed], id: \.self) { mark in
             Button("\(mark == .unreviewed ? "移回未審" : mark.name)　\(mark.key)") {
@@ -241,8 +261,14 @@ struct ClipTile: View {
     private var caption: some View {
         HStack(spacing: 6) {
             Text(clip.number).monospacedDigit()
-            Text(clip.name).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.middle)
+            Text(clip.title).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.tail).help(clip.name)
+            if clip.segment.note != nil { Image(systemName: "note.text").foregroundStyle(Theme.secondary) }
             Spacer(minLength: 0)
+            let alike = reviewer.stacked(clip)
+            if alike > 1 {
+                Button { reviewer.toggleStack(clip.id) } label: { Label("\(alike)", systemImage: "square.stack").monospacedDigit() }
+                    .buttonStyle(.plain).help("展開 \(alike) 個相似畫面")
+            }
             if let position = clip.position {
                 Text("故事板 \(position)").foregroundStyle(Theme.keep).monospacedDigit()
             } else if clip.mark != .unreviewed {
@@ -502,7 +528,12 @@ private struct PreviewPane: View {
         HStack(spacing: 8) {
             if let clip {
                 Text(clip.number).font(.headline).monospacedDigit()
-                Text(clip.name).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.middle)
+                Text(clip.title).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.tail).help(clip.name)
+                ForEach(clip.tags.prefix(4), id: \.self) { tag in
+                    Text(tag).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(Theme.raised, in: .capsule)
+                }
+                Button("標題與註記", systemImage: "square.and.pencil") { reviewer.sheet = .note(clip.id) }
+                    .labelStyle(.iconOnly).buttonStyle(.plain).help("標題、標籤與註記　N")
                 Label(clip.mark.name, systemImage: clip.mark.symbol).foregroundStyle(clip.mark.color)
                 if reviewer.picked.count > 1 { Text("已選 \(reviewer.picked.count) 段") }
                 if case .card = reviewer.target { Text("故事板取用範圍").foregroundStyle(Theme.secondary) }
@@ -594,6 +625,10 @@ struct Stage: View {
                  framing.trim.lastFrameTime - framing.trim.playableRange.start)
         } else if let selection = reviewer.selection {
             pair(selection.range.start - selection.bounds.start, selection.lastFrame - selection.bounds.start)
+        } else if reviewer.hover == nil, case .card(let card)? = reviewer.focus, let still = reviewer.still(of: card) {
+            StillThumbnail(still: still, width: 1600)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             MonitorSurface(monitor: reviewer.monitor)
         }
@@ -671,13 +706,16 @@ private struct Transport: View {
                 .disabled(reviewer.selection != nil)
             Text("\(range.map { (monitor.time - $0.start).clock } ?? "–")／\(range?.duration.clock ?? "–")")
                 .font(.caption).monospacedDigit().foregroundStyle(Theme.secondary)
+            RateControl(monitor: monitor)
             Menu {
-                ForEach(Monitor.rates, id: \.self) { rate in
-                    Button("\(rate.formatted())×") { monitor.rate = rate }
+                Picker("審完一支之後", selection: Binding(get: { reviewer.autoPlay }, set: { reviewer.autoPlay = $0 })) {
+                    ForEach(Reviewer.AutoPlay.allCases, id: \.self) { Text($0.name).tag($0) }
                 }
-            } label: { Text("\(monitor.rate.formatted())×").monospacedDigit() }
+                .pickerStyle(.inline)
+            } label: { Image(systemName: reviewer.autoPlay == .off ? "forward.end" : "forward.end.fill") }
                 .menuStyle(.button).fixedSize().controlSize(.small)
-                .accessibilityLabel("預覽速度")
+                .help("審完一支之後：\(reviewer.autoPlay.name)")
+                .accessibilityLabel("審完一支之後")
             Button { monitor.muted.toggle() } label: {
                 Image(systemName: monitor.muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 20)
             }
@@ -685,6 +723,126 @@ private struct Transport: View {
             .accessibilityLabel(monitor.muted ? "開啟聲音" : "靜音")
         }
         .disabled(range == nil)
+    }
+}
+
+/// What the library shows besides the marks.
+private struct NarrowMenu: View {
+    let reviewer: Reviewer
+
+    var body: some View {
+        let store = reviewer.store, project = store.project, clips = store.catalog.clips, now = reviewer.narrowing
+        let cameras = Set(clips.compactMap(\.camera)).sorted(), days = Set(clips.compactMap { $0.context?.day }).sorted()
+        let tags = Dictionary(clips.flatMap(\.tags).map { ($0, 1) }, uniquingKeysWith: +).sorted { ($1.value, $0.key) < ($0.value, $1.key) }
+        Menu {
+            if project.showsChapters { choice("章節", project.orderedChapters.map { ($0.id, $0.title ?? "未命名章節") }, now.chapter) { $0.chapter = $1 } }
+            if !tags.isEmpty { choice("標籤", tags.map { ($0.key, "\($0.key)　\($0.value)") }, now.tag) { $0.tag = $1 } }
+            if project.folders.count > 1 { choice("資料夾", project.folders.map { ($0.id, $0.name) }, now.folder) { $0.folder = $1 } }
+            if cameras.count > 1 { choice("相機", cameras.map { ($0, $0) }, now.camera) { $0.camera = $1 } }
+            if days.count > 1 { choice("日期", days.map { ($0, "Day \($0)") }, now.day) { $0.day = $1 } }
+            Divider()
+            Toggle("相似畫面收成一疊", isOn: Binding(get: { reviewer.stacks }, set: { _ in reviewer.toggleStacks() }))
+            if !now.isEmpty { Button("清除篩選") { reviewer.narrow(.init()) } }
+        } label: {
+            Label("篩選", systemImage: now.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill").labelStyle(.iconOnly)
+        }
+        .menuStyle(.button).buttonStyle(.plain).fixedSize()
+        .help("依章節、標籤、資料夾、相機、日期篩選")
+    }
+
+    private func choice<Value: Hashable>(_ name: String, _ options: [(Value, String)], _ now: Value?,
+                                         _ set: @escaping (inout Reviewer.Narrowing, Value?) -> Void) -> some View {
+        Picker(name, selection: Binding(get: { now }, set: { value in
+            var next = reviewer.narrowing
+            set(&next, value)
+            reviewer.narrow(next)
+        })) {
+            Text("全部").tag(Value?.none)
+            ForEach(options, id: \.0) { Text($0.1).tag(Value?.some($0.0)) }
+        }
+        .pickerStyle(.menu)
+    }
+}
+
+/// Which chapter V puts clips in.
+private struct IntoMenu: View {
+    let reviewer: Reviewer
+
+    var body: some View {
+        let project = reviewer.store.project
+        if project.showsChapters {
+            Picker("加入至", selection: Binding(get: { reviewer.into.flatMap { project.chapterIndex($0) == nil ? nil : $0 } }, set: { reviewer.into = $0 })) {
+                Text("依拍攝時間").tag(UUID?.none)
+                ForEach(project.orderedChapters) { Text($0.title ?? "未命名章節").tag(UUID?.some($0.id)) }
+            }
+            .controlSize(.small).fixedSize()
+        }
+    }
+}
+
+/// How long the film is so far, beside the length that was wished for.
+private struct KeptLength: View {
+    let store: ProjectStore
+
+    var body: some View {
+        let seconds = Int(store.catalog.shots.map(\.frames).reduce(0, +) / 60)
+        if let target = store.project.brief?.target {
+            let near = seconds >= target.lowerBound * 9 / 10 && seconds <= target.upperBound * 11 / 10
+            Text("已留 \(TimeInterval(seconds), format: .clockShort)／\(target.name)")
+                .font(.caption).monospacedDigit().foregroundStyle(near ? Theme.keep : Theme.secondary)
+                .help("留用片段的長度，和你在影片方向選的目標")
+        } else if seconds > 0 {
+            Text("已留 \(TimeInterval(seconds), format: .clockShort)").font(.caption).monospacedDigit().foregroundStyle(Theme.secondary)
+        }
+    }
+}
+
+/// Preview speed as a slider. Two fingers over it change it as well.
+private struct RateControl: View {
+    @Bindable var monitor: Monitor
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Slider(value: Binding(get: { log2(Double(monitor.rate)) }, set: { set($0) }), in: -1...2).frame(width: 70)
+                .accessibilityLabel("預覽速度")
+            Button("\(monitor.rate.formatted(.number.precision(.fractionLength(0...2))))×") { monitor.rate = 1 }
+                .buttonStyle(.plain).font(.caption).monospacedDigit().frame(width: 38, alignment: .leading)
+        }
+        .controlSize(.mini)
+        .background(WheelCatcher { set(log2(Double(monitor.rate)) + $0 / 120) })
+        .help("預覽速度，可用兩指左右滑動。點數字回到 1×")
+    }
+
+    private func set(_ value: Double) {
+        let next = min(max(value, -1), 2)
+        // Quarter steps, with a rest at whole speeds.
+        monitor.rate = Float((pow(2, next) * 20).rounded() / 20)
+    }
+}
+
+/// Scroll wheel and two-finger movement over a control.
+private struct WheelCatcher: NSViewRepresentable {
+    let move: (Double) -> Void
+
+    func makeNSView(context: Context) -> WheelView { WheelView() }
+    func updateNSView(_ view: WheelView, context: Context) { view.move = move }
+
+    final class WheelView: NSView {
+        var move: ((Double) -> Void)?
+        private var token: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let token { NSEvent.removeMonitor(token) }
+            token = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let window, event.window === window, bounds.contains(convert(event.locationInWindow, from: nil)) else { return event }
+                let x = event.scrollingDeltaX, y = event.scrollingDeltaY
+                move?(abs(x) > abs(y) ? x : -y)
+                return nil
+            }
+        }
+
+        deinit { if let token { NSEvent.removeMonitor(token) } }
     }
 }
 

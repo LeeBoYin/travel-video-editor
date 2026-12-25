@@ -118,7 +118,7 @@ extension Project {
         guard ranges.count == parts.count, zip(ranges, ranges.dropFirst()).allSatisfy({ $0.end == $1.start }) else {
             return .apart
         }
-        guard cards.filter({ ids.contains($0.segment) }).count < 2 else { return .manyUses }
+        guard cards.filter({ card in card.segment.map(ids.contains) ?? false }).count < 2 else { return .manyUses }
         guard Set(parts.map(\.mark)).subtracting([.unreviewed]).count < 2 else { return .mixedMarks }
         return nil
     }
@@ -135,7 +135,7 @@ extension Project {
         joined.range = range == sources.first { $0.id == joined.source }?.footage ? nil : MediaRange(range)
         joined.mark = parts.first { $0.mark != .unreviewed }?.mark ?? .unreviewed
         joined.reviewed = joined.mark == .unreviewed ? nil : parts.compactMap(\.reviewed).max()
-        for card in cards.indices where ids.contains(cards[card].segment) { cards[card].segment = joined.id }
+        for card in cards.indices where cards[card].segment.map(ids.contains) ?? false { cards[card].segment = joined.id }
         segments = segments.compactMap { $0.id == joined.id ? joined : ids.contains($0.id) ? nil : $0 }
         holdShots(before)
         return joined.id

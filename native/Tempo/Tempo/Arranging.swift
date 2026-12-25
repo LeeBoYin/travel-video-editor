@@ -3,33 +3,58 @@ import Foundation
 
 /// Arranging the storyboard by hand, and going back to shooting order.
 extension Project {
-    /// Moves cards as one group, in film order, in front of `target`. Nil puts them last.
-    mutating func move(_ moving: Set<UUID>, before target: UUID?) {
-        let order = chapters[0].cards
-        var rest = order.filter { !moving.contains($0) }
+    /// Moves cards as one group, in film order, in front of `target`. Nil puts them last in `chapter`,
+    /// or last in the film.
+    mutating func move(_ moving: Set<UUID>, before target: UUID?, in chapter: UUID? = nil) {
+        let order = chapterOrder.compactMap(chapterIndex).flatMap { chapters[$0].cards }
+        let group = order.filter(moving.contains)
+        guard let place = target.flatMap(self.chapter(ofCard:)) ?? chapter.flatMap(chapterIndex)
+            ?? chapterOrder.last.flatMap(chapterIndex) else { return }
+        let own = chapters[place].cards
         // Dropping in front of a card that moves along means in front of the next one that stays.
-        let next = target.flatMap(order.firstIndex).flatMap { order[$0...].first { !moving.contains($0) } }
-        rest.insert(contentsOf: order.filter(moving.contains), at: next.flatMap(rest.firstIndex) ?? rest.count)
-        guard rest != order else { return }
-        chapters[0].cards = rest
-        chapters[0].order = .manual
+        let next = target.flatMap(own.firstIndex).flatMap { own[$0...].first { !moving.contains($0) } }
+        var rest = own.filter { !moving.contains($0) }
+        rest.insert(contentsOf: group, at: next.flatMap(rest.firstIndex) ?? rest.count)
+        guard rest != own else { return }
+        let before = shots
+        for index in chapters.indices where index != place { chapters[index].cards.removeAll(where: moving.contains) }
+        chapters[place].cards = rest
+        chapters[place].order = .manual
+        holdLengths(before)
     }
 
     /// Keeps parts at a chosen place. Ones already on the storyboard move there instead of appearing twice.
-    mutating func keep(_ parts: [UUID], before target: UUID?) {
-        for part in parts { mark(part, as: .keep) }
-        move(Set(cards.filter { parts.contains($0.segment) }.map(\.id)), before: target)
-        chapters[0].order = .manual
+    mutating func keep(_ parts: [UUID], before target: UUID?, in chapter: UUID? = nil) {
+        let into = target.flatMap(self.chapter(ofCard:)).map { chapters[$0].id } ?? chapter ?? chapterOrder.last
+        for part in parts { mark(part, as: .keep, in: into) }
+        move(Set(cards.filter { card in card.segment.map(parts.contains) ?? false }.map(\.id)), before: target, in: into)
+        if let place = into.flatMap(chapterIndex) { chapters[place].order = .manual }
     }
 
-    /// Orders the cards by shooting time again. Later keeps go back to being placed by time.
-    mutating func restoreShootingOrder() {
+    /// Puts a photo or a colour between shots.
+    mutating func insert(_ new: [Card], before target: UUID?, in chapter: UUID? = nil) {
+        cards += new
+        let place = target.flatMap(self.chapter(ofCard:)) ?? chapter.flatMap(chapterIndex) ?? chapterOrder.last.flatMap(chapterIndex) ?? 0
+        let spot = target.flatMap(chapters[place].cards.firstIndex) ?? chapters[place].cards.count
+        chapters[place].cards.insert(contentsOf: new.map(\.id), at: spot)
+        chapters[place].order = .manual
+    }
+
+    /// Orders the cards of one chapter, or of all, by shooting time again. Later keeps go back to being placed by time.
+    /// Photos and colours stay behind the shot they follow.
+    mutating func restoreShootingOrder(of chapter: UUID? = nil) {
         let places = shootingPlaces()
-        chapters[0].cards = chapters[0].cards.enumerated().sorted { a, b in
-            guard let first = places[a.element], let second = places[b.element] else { return a.offset < b.offset }
-            return first < second || (!(second < first) && a.offset < b.offset)
-        }.map(\.element)
-        chapters[0].order = .auto
+        for index in chapters.indices where chapter == nil || chapters[index].id == chapter {
+            var runs: [[UUID]] = []
+            for card in chapters[index].cards {
+                if places[card] == nil, !runs.isEmpty { runs[runs.count - 1].append(card) } else { runs.append([card]) }
+            }
+            chapters[index].cards = runs.enumerated().sorted { a, b in
+                guard let first = places[a.element[0]], let second = places[b.element[0]] else { return a.offset < b.offset }
+                return first < second || (!(second < first) && a.offset < b.offset)
+            }.flatMap(\.element)
+            chapters[index].order = .auto
+        }
     }
 
     struct ShootingPlace {
@@ -45,14 +70,14 @@ extension Project {
         let source = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
         let segment = Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) })
         return Dictionary(uniqueKeysWithValues: cards.compactMap { card in
-            guard let part = segment[card.segment], let source = source[part.source] else { return nil }
+            guard let part = card.segment.flatMap({ segment[$0] }), let source = source[part.source] else { return nil }
             return (card.id, ShootingPlace(source: source, start: card.start?.time ?? part.range?.start.time ?? .zero))
         })
     }
 
     mutating func apply(_ framing: Framing) {
         guard let card = cards.firstIndex(where: { $0.id == framing.card }) else { return }
-        cards[card].start = MediaTime(framing.trim.sourceRange.start)
+        if cards[card].segment != nil { cards[card].start = MediaTime(framing.trim.sourceRange.start) }
         cards[card].length = framing.length
         cards[card].needsAlign = framing.needsAlign
     }

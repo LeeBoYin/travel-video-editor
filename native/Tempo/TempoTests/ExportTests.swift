@@ -113,7 +113,7 @@ final class ExportTests: XCTestCase {
         let playable = CMTimeRange(start: .zero, duration: CMTime(value: 8, timescale: 30))
         let trim = try XCTUnwrap(SlipTrim(playableRange: playable, frameCount: 12, startFrame: 2))
         let snapshot = ExportSnapshot(files: [.init(url: source, relativePath: source.lastPathComponent)],
-                                      trims: [source: trim], soundtrack: .init(url: music), effects: .init())
+                                      trims: [source: trim], soundtrack: { var sound = Soundtrack(); sound.songs = [Song(track: UUID(), url: music, source: 0..<10_000, start: 0)]; return sound }(), effects: .init())
 
         try await MP4Exporter.export(snapshot, to: destination, progress: { _ in })
 

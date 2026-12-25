@@ -261,8 +261,8 @@ final class ReviewerTests: XCTestCase {
         XCTAssertEqual(board(store), ["001", "004"])
         undo.undo()
         XCTAssertEqual(board(store), ["002", "003", "001", "004"])
-        XCTAssertEqual(reviewer.outOfShootingOrder, 3)
-        reviewer.restoreShootingOrder()
+        XCTAssertEqual(reviewer.outOfShootingOrder.map(\.count).reduce(0, +), 3)
+        reviewer.restoreShootingOrder(of: store.project.chapters[0].id)
         XCTAssertEqual(board(store), ["001", "002", "003", "004"])
     }
 

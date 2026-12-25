@@ -60,10 +60,10 @@ final class ProjectTests: XCTestCase {
     func testRejectsOtherVersionsAndBrokenReferences() throws {
         let text = String(decoding: try sample().encoded(), as: UTF8.self)
         func load(_ version: Int) throws -> Project {
-            try Project(data: Data(text.replacing("\"schemaVersion\" : 5", with: "\"schemaVersion\" : \(version)").utf8))
+            try Project(data: Data(text.replacing("\"schemaVersion\" : 6", with: "\"schemaVersion\" : \(version)").utf8))
         }
-        XCTAssertNoThrow(try load(5))
-        XCTAssertThrowsError(try load(6)) { XCTAssertEqual($0 as? Project.FormatError, .newer(6)) }
+        XCTAssertEqual(try load(5), try load(6))
+        XCTAssertThrowsError(try load(7)) { XCTAssertEqual($0 as? Project.FormatError, .newer(7)) }
         XCTAssertThrowsError(try load(4)) { XCTAssertEqual($0 as? Project.FormatError, .unsupported(4)) }
 
         let breaks: [(inout Project) -> Void] = [

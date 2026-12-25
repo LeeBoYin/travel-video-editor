@@ -7,9 +7,7 @@ final class Film {
     private struct Contents: Equatable {
         var cards: [UUID]
         var shots: [TimelineShot]
-        var music: URL?
-        var transition: AudioTransition
-        var gains: [Int: Float]
+        var sound: Soundtrack
         var effects: RenderPlan.Effects
     }
 
@@ -18,9 +16,6 @@ final class Film {
     private(set) var isUp = false
     /// The card being played. Changes once per shot, so the storyboard is not redrawn for every frame.
     private(set) var current: UUID?
-    var soundtrack = Soundtrack() { didSet { if loaded != nil, soundtrack != oldValue { playback.updateMix(soundtrack) } } }
-    var effects = RenderPlan.Effects()
-
     @ObservationIgnored private let store: ProjectStore
     @ObservationIgnored private var loaded: Contents?
     @ObservationIgnored private var loading: Task<Void, Never>?
@@ -28,39 +23,34 @@ final class Film {
     @ObservationIgnored private var delayed = false
     /// Asked for while the film is still being put together.
     private var wanted: Range<Int64>?
+    /// More parts to play after this one.
+    @ObservationIgnored private var queue: [Range<Int64>] = []
     @ObservationIgnored var didEnd: (() -> Void)?
 
     init(store: ProjectStore) {
         self.store = store
         playback.didMove = { [weak self] _ in self?.follow() }
-        playback.didEnd = { [weak self] in self?.didEnd?() }
+        playback.didEnd = { [weak self] in
+            guard let self else { return }
+            if queue.isEmpty { return didEnd?() ?? () }
+            playback.play(queue.removeFirst())
+            follow()
+        }
     }
 
     var waiting: Bool { wanted != nil }
     var playing: Bool { playback.playing || waiting }
 
     private var contents: Contents? {
-        let catalog = store.catalog
-        let found = catalog.shots.compactMap { shot in
-            catalog.clip(ofCard: shot.card)?.file.map { (shot.card, TimelineShot(file: $0, trim: shot.trim)) }
-        }
-        return found.isEmpty ? nil : Contents(cards: found.map(\.0), shots: found.map(\.1),
-                                              music: soundtrack.url, transition: soundtrack.transition,
-                                              gains: soundtrack.gains, effects: effects)
+        let film = store.catalog.film
+        return film.isEmpty ? nil : Contents(cards: film.map(\.card), shots: film.map(\.picture),
+                                             sound: store.soundtrack, effects: store.effects)
     }
 
     // MARK: Places in the film
 
     /// Output frames of each card. Cards without their file are not in the film.
-    var ranges: [(card: UUID, frames: Range<Int64>)] {
-        var start: Int64 = 0
-        let catalog = store.catalog
-        return catalog.shots.compactMap { shot in
-            guard catalog.clip(ofCard: shot.card)?.file != nil else { return nil }
-            defer { start += shot.frames }
-            return (shot.card, start..<(start + shot.frames))
-        }
-    }
+    var ranges: [Catalog.FilmShot] { store.catalog.film }
 
     var frameCount: Int64 { ranges.last?.frames.upperBound ?? 0 }
 
@@ -78,8 +68,21 @@ final class Film {
 
     // MARK: Playing
 
+    /// Parts that touch play through without a stop in between.
+    func play(_ ranges: [Range<Int64>]) {
+        var joined: [Range<Int64>] = []
+        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = joined.last, last.upperBound == range.lowerBound { joined[joined.count - 1] = last.lowerBound..<range.upperBound }
+            else { joined.append(range) }
+        }
+        guard let first = joined.first else { return }
+        play(first)
+        queue = Array(joined.dropFirst())
+    }
+
     func play(_ range: Range<Int64>) {
         guard !range.isEmpty else { return }
+        queue = []
         wanted = range
         if delayed { loaded = nil }
         prepare()
@@ -88,6 +91,7 @@ final class Film {
 
     func pause() {
         wanted = nil
+        queue = []
         if playback.playing { playback.toggle() }
     }
 
@@ -100,6 +104,7 @@ final class Film {
 
     func seek(to frame: Int64) {
         wanted = nil
+        queue = []
         prepare()
         guard playback.timeline != nil else { return }
         isUp = true
@@ -119,17 +124,30 @@ final class Film {
         guard isUp, let loaded else { return }
         var end: Int64 = 0
         let index = loaded.shots.firstIndex { shot in
-            end += shot.trim?.frameCount ?? 0
+            end += shot.still?.frames ?? shot.trim?.frameCount ?? 0
             return playback.frame < end
         }
         let next = index.map { loaded.cards[$0] }
         if next != current { current = next }
     }
 
+    /// True when the film that is loaded shows this already. Volumes change while it plays on.
+    private func settle(_ next: Contents?) -> Bool {
+        guard next != loaded else { return true }
+        guard let next, var old = loaded, playback.error == nil else { return false }
+        old.sound = old.sound.structure
+        var plain = next
+        plain.sound = next.sound.structure
+        guard old == plain else { return false }
+        loaded = next
+        playback.updateMix(next.sound)
+        return true
+    }
+
     /// Puts the film together ahead of time, so playing starts at once. `delay` waits for more edits.
     func prepare(after delay: Duration = .zero) {
         let next = contents
-        guard next != loaded else { return }
+        guard !settle(next) else { return }
         loading?.cancel()
         playback.close()
         loaded = next
@@ -139,10 +157,9 @@ final class Film {
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
             delayed = false
-            let settings = soundtrack
-            await playback.load(shots: next.shots, soundtrack: settings, effects: next.effects)
+            await playback.load(shots: next.shots, soundtrack: next.sound, effects: next.effects)
             guard !Task.isCancelled else { return }
-            if settings != soundtrack { playback.updateMix(soundtrack) }
+            if let loaded, loaded.sound != next.sound { playback.updateMix(loaded.sound) }
             if playback.error != nil { wanted = nil }
             start()
         }
@@ -150,7 +167,7 @@ final class Film {
 
     /// Call after edits. A film that no longer matches the storyboard stops.
     func refresh(preparing: Bool) {
-        guard contents != loaded else { return }
+        guard !settle(contents) else { return }
         let wasUp = isUp
         hide()
         if preparing { prepare(after: .milliseconds(wasUp ? 100 : 400)) } else { close() }

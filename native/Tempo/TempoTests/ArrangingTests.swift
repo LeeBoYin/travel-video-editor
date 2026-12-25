@@ -21,7 +21,7 @@ final class ArrangingTests: XCTestCase {
     }
 
     private func order(_ project: Project) -> String {
-        project.shots.map { ($0.source.path as NSString).deletingPathExtension }.joined()
+        project.shots.map { ($0.source!.path as NSString).deletingPathExtension }.joined()
     }
 
     private func cards(_ project: Project, _ positions: Int...) -> Set<UUID> { Set(positions.map { project.shots[$0].card }) }

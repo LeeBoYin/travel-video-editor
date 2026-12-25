@@ -107,6 +107,14 @@ extension Project {
         for index in chapters.indices { chapters[index].cards.removeAll(where: removed.contains) }
     }
 
+    /// Takes cards off the board. A clip that is there twice stays kept while one of its cards is left.
+    mutating func takeOff(_ removed: Set<UUID>, as mark: Mark) {
+        let parts = cards.filter { removed.contains($0.id) }.compactMap(\.segment)
+        let left = Set(cards.filter { !removed.contains($0.id) }.compactMap(\.segment))
+        for part in parts where !left.contains(part) { self.mark(part, as: mark) }
+        removeCards(removed)
+    }
+
     private func firstCard(after card: UUID, in chapter: Int) -> Int? {
         let places = shootingPlaces()
         guard let new = places[card] else { return nil }

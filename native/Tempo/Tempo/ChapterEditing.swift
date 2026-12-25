@@ -292,6 +292,10 @@ struct ChapterMenu: View {
             }
         }))
         if LocalModel.state == .ready { Button("建議名稱…") { reviewer.sheet = .names(chapter.id) }.disabled(chapter.cards.isEmpty) }
+        if project.chapters.count > 1 {
+            let chosen = reviewer.pickedChapters.contains(chapter.id) ? reviewer.pickedChapters : [chapter.id]
+            Button(chosen.count > 1 ? "把 \(chosen.count) 章拆成新專案…" : "拆成新專案…") { reviewer.sheet = .divide(chosen) }
+        }
         Divider()
         Button("在前面加入章節") { reviewer.addChapter(at: .before(chapter.id)) }
         if project.chapterOrder.first != chapter.id {

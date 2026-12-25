@@ -12,7 +12,7 @@ struct TempoApp: App {
         }
         .defaultSize(width: 1280, height: 800)
         .commands {
-            CommandGroup(replacing: .newItem) { ProjectCommands(store: delegate.store) }
+            CommandGroup(replacing: .newItem) { ProjectCommands(store: delegate.store, reviewer: delegate.reviewer) }
         }
         Settings { SettingsView(composer: delegate.reviewer.composer).preferredColorScheme(.dark) }
     }

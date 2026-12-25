@@ -43,6 +43,7 @@ struct ContentView: View {
                 case .music(let target): MusicEditor(reviewer: reviewer, target: target)
                 case .score(let group): ScoreView(reviewer: reviewer, id: group)
                 case .names(let chapter): ChapterNames(store: store, id: chapter)
+                case .divide(let chapters): DivideView(store: store, chosen: chapters)
                 }
             }
             .background(Theme.panel)
@@ -50,6 +51,7 @@ struct ContentView: View {
         .sheet(item: Binding(get: { store.splitter }, set: { store.splitter = $0 })) { splitter in
             TripSplitView(splitter: splitter) { url in Task { await store.open(url) } }.background(Theme.panel)
         }
+        .sheet(item: Binding(get: { store.joiner }, set: { store.joiner = $0 })) { JoinView(joiner: $0).background(Theme.panel) }
         .sheet(item: $checking) { check in
             ExportCheckView(check: check) { save() }
         }

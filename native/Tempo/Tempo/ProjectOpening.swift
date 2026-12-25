@@ -55,6 +55,16 @@ enum ProjectPanels {
         store.splitTrips(in: panel.urls)
     }
 
+    static func join(in store: ProjectStore) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [type]
+        panel.allowsMultipleSelection = true
+        panel.message = store.isReady ? "選擇要和目前專案合併的專案檔，可以選好幾個。" : "選擇兩個以上的專案檔。"
+        panel.prompt = "選擇"
+        guard panel.runModal() == .OK else { return }
+        Task { await store.joinProjects(panel.urls) }
+    }
+
     static func relink(_ folder: Project.Folder, in store: ProjectStore) {
         guard let url = chooseFolders("「\(folder.name)」現在在哪裡？", prompt: "指定", several: false).first else { return }
         Task { await store.relink(folder, to: url) }
@@ -73,6 +83,7 @@ enum ProjectPanels {
 
 struct ProjectCommands: View {
     let store: ProjectStore
+    let reviewer: Reviewer
 
     var body: some View {
         Button("新專案…") { ProjectPanels.create(in: store) }.keyboardShortcut("n")
@@ -82,6 +93,10 @@ struct ProjectCommands: View {
         Button("加入素材資料夾…") { ProjectPanels.addFolders(to: store) }
             .keyboardShortcut("i", modifiers: [.command, .shift])
             .disabled(!store.isReady || store.scanning)
+        Divider()
+        Button("拆成新專案…") { reviewer.sheet = .divide(reviewer.pickedChapters) }
+            .disabled(!store.isReady || store.scanning || store.project.sources.isEmpty)
+        Button("與其他專案合併…") { ProjectPanels.join(in: store) }.disabled(store.opening || store.scanning)
     }
 }
 

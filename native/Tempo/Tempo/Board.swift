@@ -11,7 +11,7 @@ struct Shot: Equatable {
         case short
     }
 
-    let card: UUID
+    var card: UUID
     /// Nil for photos and plain colours, which have no length of their own.
     let source: Project.Source?
     let trim: SlipTrim

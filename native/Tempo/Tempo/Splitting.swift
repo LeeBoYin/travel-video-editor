@@ -142,7 +142,7 @@ extension Project {
     }
 
     /// Splitting changes how far automatic framing may reach. Shots that would change are fixed where they were.
-    private mutating func holdShots(_ before: [Shot]) {
+    mutating func holdShots(_ before: [Shot]) {
         let old = Dictionary(uniqueKeysWithValues: before.map { ($0.card, $0) })
         for step in 0..<2 {
             for shot in shots {

@@ -49,7 +49,7 @@ final class Reviewer {
 
     /// Panels over the window, one at a time.
     enum Sheet: Identifiable, Hashable {
-        case brief, footage, note(UUID), photos(Slot), music(MusicTarget), score(UUID), names(UUID)
+        case brief, footage, note(UUID), photos(Slot), music(MusicTarget), score(UUID), names(UUID), divide(Set<UUID>)
         var id: Self { self }
     }
 
@@ -500,11 +500,8 @@ final class Reviewer {
     func takeOff(_ cards: [UUID], as mark: Project.Mark) {
         let clips = cards.compactMap(catalog.clip(ofCard:)), stills = Set(cards.filter { catalog.shot($0)?.isStill ?? false })
         guard mark != .keep, let index = catalog.shots.firstIndex(where: { $0.card == cards.first }) else { return }
-        store.edit(clips.isEmpty ? "移除" : mark.name) { project in
-            for clip in clips { project.mark(clip.id, as: mark) }
-            // Photos and colours are not in the library, so there is nothing to give back.
-            project.removeCards(stills)
-        }
+        // Photos and colours are not in the library, so there is nothing to give back.
+        store.edit(clips.isEmpty ? "移除" : mark.name) { $0.takeOff(Set(cards), as: mark) }
         holdHover()
         pickedCards = []
         let shots = catalog.shots

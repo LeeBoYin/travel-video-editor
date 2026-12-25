@@ -51,7 +51,7 @@ final class TripSplitTests: XCTestCase {
             return .init(time: start.timeIntervalSince1970 + minute * 60, latitude: 45 + moved * 0.0005, longitude: 10, altitude: height)
         }
         let track = try XCTUnwrap(ActivityTrack(sport: "hiking", points: points))
-        let outing = try XCTUnwrap(ChapterSuggestion.Outing(track, filmed: []) { _ in "" })
+        let outing = try XCTUnwrap(ChapterSuggestion.Outing(track) { _ in "" })
         XCTAssertEqual(outing.stretches.map { String($0.name.prefix(3)) }, ["往山頂", "山頂 ", "往山頂", "山頂 ", "下山"])
         func name(_ minute: Double) -> String { outing.part(at: track.start + minute * 60).1 }
         XCTAssertEqual(name(135), "山頂 2,000m")

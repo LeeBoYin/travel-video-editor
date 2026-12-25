@@ -21,8 +21,9 @@ struct ChapterSuggestion {
         let name: String
     }
 
-    /// Fewer clips than this do not make a chapter of their own.
+    /// Fewer clips than this do not make a chapter of their own. More are needed on a day with hundreds.
     private static let least = 3
+    private static func least(on day: Int, _ runs: [Run]) -> Int { max(least, runs.lazy.filter { $0.day == day }.map(\.clips.count).reduce(0, +) / 40) }
     /// The top is everything this close to the highest point, in metres.
     private static let near = 90.0
     /// Filming that starts a little early or ends a little late still belongs to the outing.
@@ -34,9 +35,8 @@ struct ChapterSuggestion {
         }.sorted { $0.time < $1.time }
         guard clips.count >= 2 * least else { return [] }
         let clock = TripClock(project, tracks: tracks)
-        let times = clips.map(\.time.timeIntervalSince1970)
         let outings = project.activities.filter { $0.ignored != true }.compactMap { activity in
-            tracks[activity.id].flatMap { Outing($0, filmed: times, clock: { clock.clock(Date(timeIntervalSince1970: $0)) }) }
+            tracks[activity.id].flatMap { Outing($0, clock: { clock.clock(Date(timeIntervalSince1970: $0)) }) }
         }
 
         var runs: [Run] = []
@@ -70,7 +70,7 @@ struct ChapterSuggestion {
 
     /// A few stray clips join the neighbour on the same day, or else the one closer in time.
     private static func merge(_ runs: inout [Run]) {
-        while runs.count > 1, let index = runs.indices.filter({ runs[$0].clips.count < least })
+        while runs.count > 1, let index = runs.indices.filter({ runs[$0].clips.count < least(on: runs[$0].day, runs) })
             .min(by: { runs[$0].clips.count < runs[$1].clips.count }) {
             func distance(_ other: Int) -> Double {
                 guard runs.indices.contains(other) else { return .infinity }
@@ -135,7 +135,7 @@ struct ChapterSuggestion {
         private let onFoot: Bool
 
         /// Nil when nothing divides it.
-        init?(_ track: ActivityTrack, filmed: [Double], clock: (Double) -> String) {
+        init?(_ track: ActivityTrack, clock: (Double) -> String) {
             let feet: Set = ["hiking", "climbing", "walking", "running"]
             let points = track.points.filter { $0.altitude != nil }
             (start, end) = (track.start, track.end)
@@ -153,11 +153,8 @@ struct ChapterSuggestion {
                              .init(range: top.upperBound...end, name: "下山")]
                 return
             }
-            // Several tops, or a ride: whoever stops for long, films a lot there or stands on a top is somewhere.
-            let places = stays.filter { stay in
-                stay.length >= 1500 || visited.contains { holds(stay, $0) }
-                    || filmed.count { stay.from - 60 <= $0 && $0 <= stay.to + 60 } >= 8
-            }
+            // Several tops, or a ride: a long rest or a stop on a top is a place of its own. Shorter stops belong to the way.
+            let places = stays.filter { stay in stay.length >= 1500 || visited.contains { holds(stay, $0) } }
             guard !places.isEmpty else { return nil }
             func top(of stay: Stay) -> Double? { visited.filter { holds(stay, $0) }.compactMap(\.altitude).max() }
             func metres(_ height: Double) -> String { "\(Int(height.rounded()).formatted(.number.locale(Locale(identifier: "en_US"))))m" }

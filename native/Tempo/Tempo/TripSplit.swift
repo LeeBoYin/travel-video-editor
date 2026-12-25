@@ -221,31 +221,20 @@ final class TripSplitter: Identifiable {
             return
         }
         state = .writing
-        var made: [URL] = []
+        var items: [NewProjects.Item] = []
         for group in split.groups where !skipped.contains(group[0].id) {
             let (film, roots) = film(of: group)
-            var name = name(of: group).components(separatedBy: CharacterSet(charactersIn: "/:")).joined(separator: "-")
-            if name.trimmingCharacters(in: .whitespaces).isEmpty { name = "未命名影片" }
-            var url = place.appending(path: name + ".tempo"), count = 2
-            while FileManager.default.fileExists(atPath: url.path) {
-                url = place.appending(path: "\(name) \(count).tempo")
-                count += 1
-            }
             for folder in film.folders {
                 if let root = roots[folder.id] { bookmarks.remember(root, for: folder.id.uuidString, readOnly: true) }
             }
             for activity in film.activities where activity.location == nil {
                 if let file = urls[activity.id] { bookmarks.remember(file, for: activity.id.uuidString, readOnly: true) }
             }
-            do {
-                try await makeDisk(url).create(film)
-                made.append(url)
-            } catch {
-                state = .failed("「\(name)」建立失敗：\(error.localizedDescription)" + (made.isEmpty ? "" : "\n前面 \(made.count) 個已經建立。"))
-                return
-            }
+            items.append(.init(name: name(of: group), project: film))
         }
-        state = .done(made)
+        do { state = .done(try await NewProjects.write(items, to: place, makeDisk: makeDisk)) } catch {
+            state = .failed("沒有建立專案：\(error.localizedDescription)")
+        }
     }
 
     func back() { if split != nil { state = .ready } }
@@ -266,7 +255,7 @@ struct TripSplitView: View {
                 HStack { Spacer(); Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction) }
             case .ready: suggestion
             case .writing: ProgressView("正在建立專案").frame(maxWidth: .infinity, minHeight: 200)
-            case .done(let urls): done(urls)
+            case .done(let urls): NewProjectsView(urls: urls, open: open)
             case .failed(let message):
                 Text(message).foregroundStyle(.orange).textSelection(.enabled)
                 HStack {
@@ -334,41 +323,8 @@ struct TripSplitView: View {
         .padding(10)
     }
 
-    private func done(_ urls: [URL]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("已建立 \(urls.count) 個專案。先開哪一部？").foregroundStyle(.secondary)
-            ScrollView {
-                VStack(spacing: 4) {
-                    ForEach(urls, id: \.self) { url in
-                        HStack {
-                            Text(url.deletingPathExtension().lastPathComponent).lineLimit(1)
-                            Spacer()
-                            Button("開啟") {
-                                open(url)
-                                dismiss()
-                            }
-                        }
-                        .padding(8).background(Theme.card, in: .rect(cornerRadius: 6))
-                    }
-                }
-            }
-            .frame(maxHeight: 300)
-            HStack {
-                Button("在 Finder 顯示") { NSWorkspace.shared.activateFileViewerSelecting(urls) }
-                Spacer()
-                Button("關閉", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-        }
-    }
-
     private func create() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.message = "專案檔要放在哪個資料夾？請選素材資料夾以外的位置。"
-        panel.prompt = "建立在這裡"
-        guard panel.runModal() == .OK, let place = panel.url else { return }
+        guard let place = NewProjects.choosePlace(near: nil, for: splitter.split?.groups.count { !splitter.skipped.contains($0[0].id) } ?? 1) else { return }
         Task { await splitter.write(to: place) }
     }
 }

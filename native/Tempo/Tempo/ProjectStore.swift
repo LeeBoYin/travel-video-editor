@@ -127,6 +127,51 @@ final class ProjectStore {
         Task { await splitter.read(urls) }
     }
 
+    /// Projects being put together.
+    var joiner: ProjectJoiner?
+
+    func read(_ url: URL) async throws -> Project {
+        switch try await makeDisk(url).load() {
+        case .project(let project): project
+        case .damaged(let reason, _): throw Project.FormatError.broken(reason)
+        }
+    }
+
+    /// Makes new projects. Folders, songs and recordings keep their names, so this Mac already knows where they are.
+    func write(_ items: [NewProjects.Item], to place: URL, bookmarks renamed: [(old: UUID, new: UUID)] = []) async throws -> [URL] {
+        let roots = links.values.map(\.url) + items.flatMap(\.project.folders).compactMap { bookmarks.url(for: $0.id.uuidString) }
+        if let inside = roots.first(where: { $0.contains(place) }) {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [
+                NSLocalizedDescriptionKey: "「\(inside.lastPathComponent)」是素材資料夾，Tempo 不會寫入。請選擇其他位置。"
+            ])
+        }
+        let made = try await NewProjects.write(items, to: place, makeDisk: makeDisk)
+        for (old, new) in renamed { bookmarks.copy(old.uuidString, to: new.uuidString) }
+        return made
+    }
+
+    /// Folders of another film that lie in this film's folders, also when they were chosen separately.
+    func places(of other: Project, in project: Project) -> [UUID: JoinedProject.Place] {
+        let known = project.folders.compactMap { folder in bookmarks.url(for: folder.id.uuidString).map { (folder.id, $0) } }
+        var places: [UUID: JoinedProject.Place] = [:]
+        for folder in other.folders where !project.folders.contains(where: { $0.id == folder.id }) {
+            if let url = bookmarks.url(for: folder.id.uuidString) {
+                if let same = known.first(where: { $0.1.standardizedFileURL.path == url.standardizedFileURL.path }) {
+                    places[folder.id] = .init(folder: same.0)
+                } else if let outer = known.first(where: { $0.1.contains(url) }) {
+                    places[folder.id] = .init(folder: outer.0, path: MediaFolder.relativePath(of: url, in: outer.1) ?? "")
+                }
+            } else if let twin = project.folders.first(where: { $0.name == folder.name }) {
+                // Neither can be found now, but they hold the same file.
+                let files = Set(project.sources.filter { $0.location.folder == twin.id }.map { "\($0.path) \($0.fileSize ?? 0)" })
+                if other.sources.contains(where: { $0.location.folder == folder.id && files.contains("\($0.path) \($0.fileSize ?? 0)") }) {
+                    places[folder.id] = .init(folder: twin.id)
+                }
+            }
+        }
+        return places
+    }
+
     // MARK: Opening
 
     func reopenLast() async {
@@ -723,6 +768,14 @@ struct Bookmarks: @unchecked Sendable {
         }) else { return }
         var all = defaults.dictionary(forKey: Self.key) ?? [:]
         all[name] = data
+        defaults.set(all, forKey: Self.key)
+    }
+
+    /// The same place under another name.
+    func copy(_ name: String, to other: String) {
+        var all = defaults.dictionary(forKey: Self.key) ?? [:]
+        guard let data = all[name] else { return }
+        all[other] = data
         defaults.set(all, forKey: Self.key)
     }
 

@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     private enum Mode: Hashable {
         case pick
+        case board
         case comparison
         case editTrial
         case timeline
@@ -51,11 +52,8 @@ struct ContentView: View {
             TimelineShot(file: file, trim: catalog.shots.first { $0.source.path == file.relativePath }?.trim)
         }
         Group {
-            if mode == .pick, folder != nil, store.isReady, !files.isEmpty {
-                PickView(reviewer: reviewer) { segment in
-                    if let clip = catalog.clip(segment) { trialSelection = TrialSelection(clip: clip, fraction: 0) }
-                    mode = .editTrial
-                }
+            if mode == .pick || mode == .board, folder != nil, store.isReady, !files.isEmpty {
+                WorkspaceView(reviewer: reviewer, soundtrack: soundtrack.wrappedValue, effects: effects) { editingMusic = true }
             } else {
                 trialViews(folder, files, catalog, soundtrack, selectedFiles, onBoard, played)
             }
@@ -69,6 +67,7 @@ struct ContentView: View {
         .toolbar {
             Picker("模式", selection: $mode) {
                 Text("挑片").tag(Mode.pick)
+                Text("故事板").tag(Mode.board)
                 Text("試剪").tag(Mode.editTrial)
                 Text("連播").tag(Mode.timeline)
                 Text("對照").tag(Mode.comparison)
@@ -100,11 +99,17 @@ struct ContentView: View {
             mix = Soundtrack()
             trialSelection = nil
         }
+        .onChange(of: mode) {
+            if mode == .pick || mode == .board { reviewer.open(mode == .board ? .board : .pick) }
+        }
+        .onChange(of: reviewer.workspace) {
+            if mode == .pick || mode == .board { mode = reviewer.workspace == .board ? .board : .pick }
+        }
         .onChange(of: undoManager, initial: true) { store.undoManager = undoManager }
         .task { await store.reopenLast() }
     }
 
-    /// The Phase 0 views, kept until the storyboard and framing views replace them.
+    /// The Phase 0 views, kept until the finished film is checked and exported from the storyboard.
     private func trialViews(_ folder: URL?, _ files: [MediaFile], _ catalog: Catalog, _ soundtrack: Binding<Soundtrack>,
                             _ selectedFiles: [MediaFile], _ onBoard: [TimelineShot], _ played: [TimelineShot]) -> some View {
         NavigationSplitView {
@@ -512,10 +517,13 @@ struct PlayerSurface: NSViewRepresentable {
     let player: AVPlayer
     /// Shows HDR footage like the stills and the finished film, which are SDR.
     var standardRange = false
-    var layer = AVPlayerLayer()
+    /// A layer that outlives the view, for a film that has been prepared on it.
+    var layer: AVPlayerLayer?
+
+    func makeCoordinator() -> Bool { layer == nil }
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+        let view = NSView(), layer = layer ?? AVPlayerLayer()
         layer.player = player
         layer.videoGravity = .resizeAspect
         if standardRange { layer.preferredDynamicRange = .standard }
@@ -529,8 +537,9 @@ struct PlayerSurface: NSViewRepresentable {
         layer.player = player
     }
 
-    static func dismantleNSView(_ view: NSView, coordinator: ()) {
-        (view.layer as? AVPlayerLayer)?.player = nil
+    static func dismantleNSView(_ view: NSView, coordinator ownsLayer: Bool) {
+        // A shared layer keeps its film for the next view.
+        if ownsLayer { (view.layer as? AVPlayerLayer)?.player = nil }
     }
 }
 

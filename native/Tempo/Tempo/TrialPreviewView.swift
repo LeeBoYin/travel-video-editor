@@ -371,7 +371,8 @@ private struct SlipEditor: View {
     }
 }
 
-private struct WheelInput: NSViewRepresentable {
+/// Two-finger scrolling as a number of output frames.
+struct WheelInput: NSViewRepresentable {
     let move: (Int64) -> Void
     func makeNSView(context: Context) -> WheelView { WheelView() }
     func updateNSView(_ view: WheelView, context: Context) { view.move = move }

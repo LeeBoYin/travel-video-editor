@@ -82,12 +82,19 @@ final class TimelinePlayback {
     /// Shown by the view from the start, because the film is prepared on it.
     let layer = AVPlayerLayer()
     private(set) var timeline: Timeline?
-    private(set) var frame: Int64 = 0
+    private(set) var frame: Int64 = 0 { didSet { if frame != oldValue { didMove?(frame) } } }
     private(set) var playing = false
     private(set) var error: String?
+    @ObservationIgnored var didMove: ((Int64) -> Void)?
+    /// Called when playback reaches the end by itself.
+    @ObservationIgnored var didEnd: (() -> Void)?
     @ObservationIgnored private var access: [MediaFolderAccess] = []
     @ObservationIgnored private var clock: Any?
     @ObservationIgnored private var end: NSObjectProtocol?
+    /// Stops a part of the film on its last picture. `forwardPlaybackEndTime` would do so too, but every
+    /// change of it restarts the HDR conversion, and the next picture comes out too pale.
+    @ObservationIgnored private var stop: Any?
+    @ObservationIgnored private let stopQueue = DispatchQueue(label: "local.tempo.stop", qos: .userInteractive)
     @ObservationIgnored private var status: NSKeyValueObservation?
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var seeking = false
@@ -152,12 +159,9 @@ final class TimelinePlayback {
             end = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
                                                          object: item, queue: .main) { [weak self, weak item] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let item, self.player.currentItem === item, !self.seeking,
-                          self.playing, item.currentTime() >= RenderPlan.time(
-                            atFrame: self.previewRange?.upperBound ?? result.plan.frameCount) else { return }
-                    self.frame = (self.previewRange?.upperBound ?? result.plan.frameCount) - 1
-                    self.ended = true
-                    self.playing = false
+                    guard let self, let item, self.player.currentItem === item, !self.seeking, self.playing,
+                          item.currentTime() >= result.plan.duration else { return }
+                    self.finish(at: result.plan.frameCount - 1)
                 }
             }
             // Some edited sources initially settle several frames past the first cut.
@@ -225,6 +229,15 @@ final class TimelinePlayback {
         position(at: range.lowerBound)
     }
 
+    /// Plays part of the film.
+    func play(_ range: Range<Int64>) {
+        guard timeline != nil, !range.isEmpty else { return }
+        previewIndex = nil
+        previewRange = range
+        playing = true
+        position(at: range.lowerBound)
+    }
+
     func seek(_ target: Int64) {
         previewIndex = nil
         previewRange = nil
@@ -237,9 +250,7 @@ final class TimelinePlayback {
         let token = revision
         player.pause()
         player.currentItem?.cancelPendingSeeks()
-        player.currentItem?.forwardPlaybackEndTime = previewRange.map {
-            RenderPlan.time(atFrame: $0.upperBound)
-        } ?? .invalid
+        setStop(at: previewRange.map(\.upperBound))
         seeking = true
         ended = false
         frame = min(max(0, target), timeline.plan.frameCount - 1)
@@ -254,8 +265,40 @@ final class TimelinePlayback {
         }
     }
 
+    private func finish(at last: Int64) {
+        frame = last
+        ended = true
+        playing = false
+        didEnd?()
+    }
+
+    private func setStop(at end: Int64?) {
+        if let stop {
+            player.removeTimeObserver(stop)
+            // One that already fired must not pause what comes next.
+            stopQueue.sync {}
+        }
+        stop = nil
+        guard let end, let timeline, end < timeline.plan.frameCount else { return }
+        let token = revision, player = player
+        // Half way through the last picture leaves time to stop before the next one.
+        let time = RenderPlan.time(atFrame: end) - CMTime(value: 1, timescale: 120)
+        stop = player.addBoundaryTimeObserver(forTimes: [NSValue(time: time)], queue: stopQueue) { [weak self] in
+            player.rate = 0
+            Task { @MainActor in
+                guard let self, token == self.revision, self.playing else { return }
+                if RenderPlan.wholeFrames(inSourceDuration: player.currentTime()) != end - 1 {
+                    _ = await player.seek(to: RenderPlan.time(atFrame: end - 1), toleranceBefore: .zero, toleranceAfter: .zero)
+                    guard token == self.revision else { return }
+                }
+                self.finish(at: end - 1)
+            }
+        }
+    }
+
     func close() {
         revision += 1
+        setStop(at: nil)
         mixTask?.cancel()
         mixTask = nil
         pendingMix = nil

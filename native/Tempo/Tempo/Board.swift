@@ -23,7 +23,7 @@ struct Shot: Equatable {
 
 /// Walks the film from card to card. A free or short shot shifts what follows in beat space,
 /// so later cuts keep their own lengths instead of silently moving.
-private struct BoardClock {
+struct BoardClock: Equatable {
     let rhythm: Rhythm?
     let grid: BeatGrid?
     private(set) var frame: Int64 = 0
@@ -77,6 +77,16 @@ extension Project {
             clock.advance(shot)
             return shot
         }
+    }
+
+    /// A shot with the clock as it stands when the shot starts.
+    func shotWithClock(_ card: UUID) -> (Shot, BoardClock)? {
+        var clock = BoardClock(rhythm)
+        for shot in shots {
+            if shot.card == card { return (shot, clock) }
+            clock.advance(shot)
+        }
+        return nil
     }
 
     private var orderedCards: [Card] {

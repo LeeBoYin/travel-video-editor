@@ -126,6 +126,59 @@ final class ReviewerTests: XCTestCase {
         XCTAssertNoThrow(try store.project.validate())
     }
 
+    func testRangesAndCutsWorkWithKeysPressedInARow() async throws {
+        let (store, reviewer) = try await open(2, seconds: 10)
+        let first = try XCTUnwrap(reviewer.visible.first?.id)
+        reviewer.beginRange(in: first, at: 0.2, slop: 0)
+        reviewer.dragRange(to: 0.5, modifiers: [])
+        reviewer.endRange()
+        XCTAssertEqual(reviewer.selection?.range.duration, CMTime(value: 3, timescale: 1))
+        // Passing over another clip leaves the range alone.
+        reviewer.skim(.clip(reviewer.visible[1].id), at: 0.5)
+        XCTAssertNil(reviewer.hover)
+
+        // Keep the range, then reject what follows, before the cut has finished.
+        reviewer.perform { reviewer.review(.keep) }
+        reviewer.perform { reviewer.review(.reject) }
+        await reviewer.finishCuts()
+        XCTAssertNil(reviewer.selection)
+        XCTAssertNil(reviewer.monitor.still.error)
+        XCTAssertEqual(store.catalog.clips.map(\.number), ["001.1", "001.2", "001.3", "002"])
+        XCTAssertEqual(store.catalog.clips.map(\.mark), [.unreviewed, .keep, .reject, .unreviewed])
+        XCTAssertEqual(board(store), ["001.2"])
+        XCTAssertEqual(store.catalog.shots[0].trim.sourceRange.start, CMTime(value: 2, timescale: 1))
+        XCTAssertEqual(store.catalog.shots[0].frames, 180)
+        undo.undo()
+        undo.undo()
+        XCTAssertEqual(store.catalog.clips.map(\.number), ["001", "002"])
+
+        // One cut at the picture shown, then the later part is in focus.
+        reviewer.select(.clip(first), at: 0.4)
+        reviewer.split()
+        await reviewer.finishCuts()
+        XCTAssertEqual(focused(reviewer), "001.2")
+        XCTAssertEqual(store.catalog.clips[1].range?.start, CMTime(value: 4, timescale: 1))
+        // Between two pictures, the cut goes to the start of the one shown.
+        reviewer.select(.clip(first), at: 0.4137)
+        reviewer.split()
+        await reviewer.finishCuts()
+        XCTAssertEqual(store.catalog.clips[1].range?.start, CMTime(value: 49, timescale: 30))
+        undo.undo()
+        reviewer.select(.clip(store.catalog.clips[1].id))
+        // At its first picture there is nothing to cut.
+        reviewer.split()
+        await reviewer.finishCuts()
+        XCTAssertEqual(store.catalog.clips.count, 3)
+
+        reviewer.select(.clip(first))
+        reviewer.select(.clip(store.catalog.clips[1].id), modifiers: .shift)
+        XCTAssertNil(reviewer.joinProblem)
+        reviewer.join()
+        XCTAssertEqual(numbers(reviewer), ["001", "002"])
+        XCTAssertEqual(focused(reviewer), "001")
+        XCTAssertNoThrow(try store.project.validate())
+    }
+
     func testProxiesPairByNameAndMustMatchInTime() async throws {
         for name in ["DJI_1_D.MP4", "DJI_1_D.LRF", "VID_2018_091.mp4", "LRV_2018_091.lrv", "IMG_1.MOV", "LRV_other.lrv"] {
             try Data("x".utf8).write(to: folder.appending(path: name))

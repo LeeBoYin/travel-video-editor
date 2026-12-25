@@ -55,7 +55,7 @@ final class Monitor {
     /// Where a point of the clip lies, from 0 to 1.
     func time(at fraction: Double) -> CMTime {
         guard let range = content?.range else { return .zero }
-        return bounded(range.start + CMTime(seconds: range.duration.seconds * fraction, preferredTimescale: 600_000))
+        return bounded(range.start + .near(range.duration.seconds * fraction))
     }
 
     func fraction(_ time: CMTime) -> Double {

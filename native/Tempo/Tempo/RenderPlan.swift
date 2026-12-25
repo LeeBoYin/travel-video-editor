@@ -1,6 +1,14 @@
 import CoreGraphics
 import CoreMedia
 
+extension CMTime {
+    /// A position picked by hand, on a fine whole grid. `CMTime(seconds:)` flags its result as rounded,
+    /// and looking up exact pictures refuses those.
+    static func near(_ seconds: Double) -> CMTime {
+        CMTime(value: Int64((seconds * 600_000).rounded()), timescale: 600_000)
+    }
+}
+
 /// Video-only timeline. Source ranges use the asset playback timeline after
 /// track edits. Output frames are zero-based at 60/1.
 struct RenderPlan {

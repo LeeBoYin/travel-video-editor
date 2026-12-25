@@ -65,6 +65,26 @@ enum LocalModel {
         return text
     }
 
+    // MARK: Moments
+
+    // Choosing one kind told views apart far better than a yes or no for each.
+    @Generable struct Seen {
+        @Guide(description: "山坡或山壁是否被夕陽或朝陽照成明顯的紅色、橘紅色") var redLight: Bool
+        @Guide(description: "這張像不像從高處往下俯瞰整片高原或平原的大景，0 完全不像，10 非常像", .range(0...10)) var below: Int
+        @Guide(description: "是否看得到山屋、旅館或其他建築") var lodge: Bool
+        @Guide(description: "主要內容", .anyOf(["俯瞰低處", "遠山與天空", "稜線步道", "近處岩石", "道路", "水邊", "人物", "建築", "其他"])) var kind: String
+    }
+
+    static func check(_ picture: CGImage) async throws -> Sight {
+        let session = LanguageModelSession(model: SystemLanguageModel.default, instructions:
+            "你檢查旅行影片的單格畫面，只依看得到的內容回答，不確定就回答否。")
+        let seen = try await session.respond(generating: Seen.self) {
+            "檢查這張畫面。"
+            Attachment(picture)
+        }.content
+        return Sight(redLight: seen.redLight, lodge: seen.lodge, below: Double(seen.below) / 10, kind: Sight.Kind(rawValue: seen.kind))
+    }
+
     // MARK: Chapters
 
     @Generable struct Names {

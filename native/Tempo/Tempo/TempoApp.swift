@@ -13,6 +13,11 @@ struct TempoApp: App {
         .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) { ProjectCommands(store: delegate.store, reviewer: delegate.reviewer) }
+            CommandGroup(after: .pasteboard) {
+                Button("尋找時刻…") { delegate.reviewer.startFinding() }
+                    .keyboardShortcut("f")
+                    .disabled(!delegate.store.isReady || delegate.store.project.sources.isEmpty)
+            }
         }
         Settings { SettingsView(composer: delegate.reviewer.composer).preferredColorScheme(.dark) }
     }

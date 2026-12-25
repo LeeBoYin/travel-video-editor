@@ -72,11 +72,14 @@ final class ProjectStore {
         analyzer?.changed = { [weak self] in self?.derive() }
     }
 
+    /// Analyses what has been added to the clips since.
+    func look() { analyze() }
+
     /// Hands the readable footage to the background, earliest first.
     private func analyze() {
         guard let analyzer else { return }
         let place = Dictionary(files.map { ($0.location, $0) }) { first, _ in first }, clock = clock
-        let sources = project.sources.filter { $0.playable != nil }.sorted { $0.isEarlier(than: $1) }
+        let sources = project.sources.filter { $0.playable != nil && !$0.isBrief }.sorted { $0.isEarlier(than: $1) }
         analyzer.update(sources.compactMap { source in
             place[source.location].map { file in
                 .init(source: source.id, file: file, sport: source.time.flatMap(clock.ride)?.sport)

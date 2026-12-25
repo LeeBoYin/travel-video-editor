@@ -62,7 +62,7 @@ struct ContentView: View {
         }
         .onChange(of: undoManager, initial: true) { store.undoManager = undoManager }
         .task {
-            store.analyzer?.busy = { [film = reviewer.film, export] in film.playing || export.isRunning }
+            store.analyzer?.busy = { [film = reviewer.film, finder = reviewer.finder, export] in film.playing || finder.busy || export.isRunning }
             await store.reopenLast()
         }
     }

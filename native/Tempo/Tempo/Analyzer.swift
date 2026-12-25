@@ -141,7 +141,7 @@ final class Analyzer {
         }
     }
 
-    nonisolated private static func video(of file: MediaFile) async throws -> OriginalVideo {
+    nonisolated static func video(of file: MediaFile) async throws -> OriginalVideo {
         if let proxy = await VideoCache.shared.proxy(of: file) { return proxy }
         return try await OriginalVideo.load(url: file.url)
     }

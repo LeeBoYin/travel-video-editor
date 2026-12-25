@@ -8,7 +8,7 @@ import SwiftUI
 @MainActor @Observable
 final class Reviewer {
     enum Filter: CaseIterable, Hashable {
-        case unreviewed, keep, maybe, reject, all
+        case unreviewed, keep, maybe, reject, all, slips
 
         var mark: Project.Mark? {
             switch self {
@@ -16,11 +16,11 @@ final class Reviewer {
             case .keep: .keep
             case .maybe: .maybe
             case .reject: .reject
-            case .all: nil
+            case .all, .slips: nil
             }
         }
 
-        var name: String { mark?.name ?? "全部" }
+        var name: String { mark?.name ?? (self == .slips ? "可能誤拍" : "全部") }
     }
 
     enum Layout { case grid, film }
@@ -90,6 +90,7 @@ final class Reviewer {
     let monitor = Monitor()
     let film: Film
     let composer = Composer()
+    let finder = Finder()
 
     private(set) var filter = Filter.unreviewed
     private(set) var narrowing = Narrowing()
@@ -180,15 +181,20 @@ final class Reviewer {
         self.store = store
         film = Film(store: store)
         film.didEnd = { [weak self] in self?.filmEnded() }
+        finder.changed = { [weak self] fresh in self?.show(found: fresh) }
         store.didRestore = { [weak self] old, new in self?.follow(from: old, to: new) }
     }
 
     var catalog: Catalog { store.catalog }
 
     var visible: [Catalog.Clip] {
-        let mark = filter.mark, all = narrowing.isEmpty
-        let clips = mark == nil && all ? catalog.clips
-            : catalog.clips.filter { (mark == nil || $0.mark == mark) && (all || narrowing.includes($0)) }
+        let mark = filter.mark, all = narrowing.isEmpty, whole = filter == .slips ? catalog.slips : catalog.clips
+        var clips = mark == nil && all ? whole : whole.filter { (mark == nil || $0.mark == mark) && (all || narrowing.includes($0)) }
+        if let found = finder.found {
+            let bySource = Dictionary(grouping: clips, by: \.segment.source)
+            clips = found.flatMap { bySource[$0.source] ?? [] }
+            return clips
+        }
         guard stacks else { return clips }
         var shown: Set<UUID> = []
         return clips.filter { clip in
@@ -199,7 +205,7 @@ final class Reviewer {
 
     /// How many shown clips a closed stack stands for.
     func stacked(_ clip: Catalog.Clip) -> Int {
-        guard stacks, let stack = catalog.stack(of: clip.id), !openStacks.contains(stack) else { return 1 }
+        guard stacks, finder.found == nil, let stack = catalog.stack(of: clip.id), !openStacks.contains(stack) else { return 1 }
         return catalog.clips.filter { catalog.stack(of: $0.id) == stack && (filter.mark == nil || $0.mark == filter.mark) && narrowing.includes($0) }.count
     }
 
@@ -227,9 +233,15 @@ final class Reviewer {
         }
     }
 
+    private func isListed(_ clip: Catalog.Clip) -> Bool {
+        (filter.mark == nil || clip.mark == filter.mark) && narrowing.includes(clip)
+            && (filter == .slips) == catalog.slips.contains { $0.id == clip.id }
+            && (finder.found?.contains { $0.source == clip.segment.source } ?? true)
+    }
+
     func exists(_ target: Target?) -> Bool {
         switch target {
-        case .clip(let id): catalog.clip(id).map { (filter.mark == nil || $0.mark == filter.mark) && narrowing.includes($0) } ?? false
+        case .clip(let id): catalog.clip(id).map(isListed) ?? false
         case .card(let id): catalog.shot(id) != nil
         case nil: false
         }
@@ -265,6 +277,7 @@ final class Reviewer {
     func reset() {
         filter = .unreviewed
         narrowing = Narrowing()
+        finder.reset()
         workspace = .pick
         into = nil
         stacks = false
@@ -317,6 +330,29 @@ final class Reviewer {
     }
 
     func setFilter(_ next: Filter) { change { filter = next } }
+
+    /// Found moments are looked for among everything, whatever was filtered before.
+    private func show(found fresh: Bool) {
+        guard fresh else { return refresh() }
+        change {
+            guard finder.found != nil else { return }
+            filter = .all
+            narrowing = Narrowing()
+        }
+    }
+
+    func startFinding() {
+        if workspace != .pick { open(.pick) }
+        finder.isOpen = true
+    }
+
+    /// Takes short videos out of the accidental ones.
+    func want(_ clips: [Catalog.Clip]) {
+        store.edit("放回素材") { $0.want(Set(clips.map(\.segment.source))) }
+        store.look()
+        if catalog.slips.isEmpty { setFilter(.unreviewed) } else { refresh() }
+        say("已放回 \(clips.count) 支")
+    }
 
     func narrow(_ next: Narrowing) { change { narrowing = next } }
 
@@ -661,7 +697,11 @@ final class Reviewer {
             finishRefining()
             return true
         }
-        guard selection != nil || !picked.isEmpty || !pickedCards.isEmpty else { return false }
+        guard selection != nil || !picked.isEmpty || !pickedCards.isEmpty else {
+            guard finder.isOpen, workspace == .pick else { return false }
+            finder.close()
+            return true
+        }
         picked = []
         pickedCards = []
         closeSelection()

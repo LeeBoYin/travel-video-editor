@@ -69,10 +69,17 @@ extension Project {
 
     /// Keep places one card on the board, by shooting time until the user arranges cards by hand.
     /// Any other mark takes the cards off the board. Without `chapter`, shooting time decides the chapter.
+    /// Puts videos that looked like accidents among the others.
+    mutating func want(_ wanted: Set<UUID>) {
+        for index in sources.indices where wanted.contains(sources[index].id) { sources[index].wanted = true }
+    }
+
     mutating func mark(_ segment: UUID, as mark: Mark, in chapter: UUID? = nil) {
         guard let index = segments.firstIndex(where: { $0.id == segment }), segments[index].mark != mark else { return }
         segments[index].mark = mark
         segments[index].reviewed = mark == .unreviewed ? nil : (segments.compactMap(\.reviewed).max() ?? 0) + 1
+        // Looked at by the user, so it does not go back to the accidental ones.
+        if let source = sources.firstIndex(where: { $0.id == segments[index].source }), sources[source].isBrief { sources[source].wanted = true }
         if mark == .keep {
             var card = Card(segment: segment)
             card.slot = brief?.slot

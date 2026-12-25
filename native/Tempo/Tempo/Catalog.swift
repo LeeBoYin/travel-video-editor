@@ -78,6 +78,9 @@ struct Catalog {
     }
 
     private(set) var clips: [Clip] = []
+    /// Very short videos nobody has touched. Not among the clips and not counted.
+    private(set) var slips: [Clip] = []
+    private var slipIndex: [UUID: Int] = [:]
     private(set) var shots: [Shot] = []
     private(set) var film: [FilmShot] = []
     /// Songs come without their files here.
@@ -136,7 +139,7 @@ struct Catalog {
                     if let known = old[segment.id], known.time == time { contexts[segment.id] = known }
                     else { contexts[segment.id] = clock.context(at: time, place: source.info?.place) }
                 }
-                clips.append(Clip(segment: segment, file: file[source.location],
+                let clip = Clip(segment: segment, file: file[source.location],
                                   name: source.name, number: number,
                                   range: segment.range?.timeRange ?? footage, footage: footage,
                                   isSplit: ordered.count > 1,
@@ -147,11 +150,14 @@ struct Catalog {
                                   findings: Findings(insights[source.id], failed: failed.contains(source.id),
                                                      in: segment.range?.timeRange ?? footage, whole: ordered.count == 1,
                                                      sport: contexts[segment.id]?.sport),
-                                  position: position[segment.id]))
+                                  position: position[segment.id])
+                let slipped = source.isBrief && ordered.count == 1 && segment.mark == .unreviewed && clip.position == nil
+                if slipped { slips.append(clip) } else { clips.append(clip) }
             }
         }
         for clip in clips where !clip.isSplit { if let stack = stacks[clip.segment.source] { stackOf[clip.id] = stack } }
         clipIndex = Dictionary(uniqueKeysWithValues: clips.enumerated().map { ($1.id, $0) })
+        slipIndex = Dictionary(uniqueKeysWithValues: slips.enumerated().map { ($1.id, $0) })
         counts = Dictionary(clips.map { ($0.mark, 1) }, uniquingKeysWith: +)
         makeFilm(project, photo)
     }
@@ -197,7 +203,7 @@ struct Catalog {
         return card.photo?.name ?? "純色"
     }
 
-    func clip(_ segment: UUID) -> Clip? { clipIndex[segment].map { clips[$0] } }
+    func clip(_ segment: UUID) -> Clip? { clipIndex[segment].map { clips[$0] } ?? slipIndex[segment].map { slips[$0] } }
     func clip(ofCard card: UUID) -> Clip? { segmentOfCard[card].flatMap { clip($0) } }
     func shot(_ card: UUID) -> Shot? { shotIndex[card].map { shots[$0] } }
 

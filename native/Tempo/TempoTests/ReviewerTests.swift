@@ -54,6 +54,33 @@ final class ReviewerTests: XCTestCase {
         store.catalog.shots.compactMap { store.catalog.clip(ofCard: $0.card)?.number }
     }
 
+    func testVeryShortVideosWaitAsideUntilWanted() async throws {
+        for (index, ticks) in [Int64(30), 60, 45].enumerated() {
+            try await writeTestClip(to: folder.appending(path: "s\(index).mov"), sampleTicks: Array(0..<ticks), endTick: ticks,
+                                    captured: Date(timeIntervalSince1970: Double(index) * 60 + 1e9))
+        }
+        let (store, reviewer) = try await reopen()
+        XCTAssertEqual(numbers(reviewer), ["002"])
+        XCTAssertEqual(store.catalog.slips.map(\.number), ["001", "003"])
+        XCTAssertEqual(store.catalog.counts[.unreviewed], 1)
+
+        // Kept from there, it is an ordinary clip, and stays one when taken back.
+        reviewer.setFilter(.slips)
+        XCTAssertEqual(numbers(reviewer), ["001", "003"])
+        reviewer.review(.keep)
+        XCTAssertEqual(board(store), ["001"])
+        XCTAssertEqual(focused(reviewer), "003")
+        let kept = try XCTUnwrap(store.catalog.clips.first { $0.number == "001" })
+        store.edit("x") { $0.mark(kept.id, as: .unreviewed) }
+        XCTAssertEqual(store.catalog.clips.map(\.number), ["001", "002"])
+
+        reviewer.want(store.catalog.slips)
+        XCTAssertEqual(numbers(reviewer), ["001", "002", "003"])
+        XCTAssertEqual(reviewer.filter, .unreviewed)
+        undo.undo()
+        XCTAssertEqual(store.catalog.slips.map(\.number), ["003"])
+    }
+
     func testQueueFillsTheFreedPlaceAndEveryKeyUndoesAlone() async throws {
         let (store, reviewer) = try await open(4)
         XCTAssertEqual(store.catalog.clips.map(\.name), ["4.mov", "3.mov", "2.mov", "1.mov"])

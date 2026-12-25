@@ -191,6 +191,7 @@ struct JoinedProject {
             if let index = byID[source.id] ?? byPlace[place] ?? file(source).flatMap({ byFile[$0] }) {
                 sourceOf[source.id] = project.sources[index].id
                 if project.sources[index].playable == nil { project.sources[index].playable = source.playable }
+                if source.wanted == true { project.sources[index].wanted = true }
                 if project.sources[index].info == nil { project.sources[index].info = source.info }
                 if project.sources[index].captured == nil { project.sources[index].captured = source.captured }
                 if (project.sources[index].shift ?? 0) != (source.shift ?? 0) {

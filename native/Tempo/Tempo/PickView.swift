@@ -36,8 +36,8 @@ struct PickView: View {
         let catalog = reviewer.store.catalog
         return VStack(spacing: 8) {
             HStack(spacing: 4) {
-                ForEach(Reviewer.Filter.allCases, id: \.self) { filter in
-                    let count = filter.mark.map { catalog.counts[$0] ?? 0 } ?? catalog.clips.count
+                ForEach(Reviewer.Filter.allCases.filter { $0 != .slips || !catalog.slips.isEmpty }, id: \.self) { filter in
+                    let count = filter == .slips ? catalog.slips.count : filter.mark.map { catalog.counts[$0] ?? 0 } ?? catalog.clips.count
                     Button { reviewer.setFilter(filter) } label: {
                         Text("\(filter.name) \(count)")
                             .monospacedDigit()
@@ -49,6 +49,12 @@ struct PickView: View {
                     .accessibilityAddTraits(reviewer.filter == filter ? .isSelected : [])
                 }
                 Spacer(minLength: 0)
+                Button("尋找時刻", systemImage: "sparkle.magnifyingglass") {
+                    if reviewer.finder.isOpen { reviewer.finder.close() } else { reviewer.startFinding() }
+                }
+                .labelStyle(.iconOnly).buttonStyle(.plain)
+                .foregroundStyle(reviewer.finder.isOpen ? Theme.highlight : Theme.text)
+                .help("說一個記得的時刻，從素材裡找出來　⌘F")
                 NarrowMenu(reviewer: reviewer)
                 IntoMenu(reviewer: reviewer)
             }
@@ -74,6 +80,15 @@ struct PickView: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
             .controlSize(.small)
+            if reviewer.finder.isOpen { FindBar(reviewer: reviewer) }
+            if reviewer.filter == .slips {
+                HStack {
+                    Text("不到 2 秒，可能是誤按。原檔不會動，也不算進度。").foregroundStyle(Theme.secondary)
+                    Spacer(minLength: 0)
+                    Button("全部放回") { reviewer.want(catalog.slips) }.controlSize(.small)
+                }
+                .font(.caption)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
@@ -81,10 +96,12 @@ struct PickView: View {
     private var empty: some View {
         let kept = reviewer.store.catalog.counts[.keep] ?? 0
         return ContentUnavailableView {
-            Label(!reviewer.narrowing.isEmpty ? "沒有符合篩選的素材" : reviewer.filter == .unreviewed ? "都審完了" : "沒有\(reviewer.filter.name)的素材",
+            Label(reviewer.finder.found != nil ? "可能沒拍到" : !reviewer.narrowing.isEmpty ? "沒有符合篩選的素材" : reviewer.filter == .unreviewed ? "都審完了" : "沒有\(reviewer.filter.name)的素材",
                   systemImage: reviewer.filter == .unreviewed ? "checkmark.circle" : "film")
         } actions: {
-            if !reviewer.narrowing.isEmpty {
+            if reviewer.finder.found != nil {
+                Button("看全部素材") { reviewer.finder.clear() }
+            } else if !reviewer.narrowing.isEmpty {
                 Button("清除篩選") { reviewer.narrow(.init()) }
             } else if reviewer.filter == .unreviewed, kept > 0 {
                 Button("看留用的 \(kept) 段") { reviewer.setFilter(.keep) }
@@ -224,6 +241,9 @@ struct ClipTile: View {
                 picture.aspectRatio(16 / 9, contentMode: .fit)
                 caption
             }
+            if let reason = reviewer.finder.reason(for: clip) {
+                Text(reason).font(.caption).foregroundStyle(Theme.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
             if film, clip.findings.state == .done { QualityRibbon(clip: clip) }
             if clip.isSplit { SourcePosition(clip: clip, used: reviewer.store.catalog.used[clip.segment.source] ?? []) }
         }
@@ -251,6 +271,8 @@ struct ClipTile: View {
             }
         }
         Button("標題與註記　N") { reviewer.sheet = .note(clip.id) }
+        if reviewer.store.analyzer != nil { Button("找相似的畫面") { reviewer.finder.alike(clip, in: reviewer.store) } }
+        if reviewer.filter == .slips { Button("放回素材") { reviewer.want([clip]) } }
         if reviewer.store.catalog.stack(of: clip.id) != nil, reviewer.stacks { Button("展開或收合相似畫面") { reviewer.toggleStack(clip.id) } }
         Divider()
         ForEach([Project.Mark.keep, .maybe, .reject, .unreviewed], id: \.self) { mark in

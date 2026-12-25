@@ -49,7 +49,7 @@ struct Rhythm: Codable, Equatable {
 }
 
 /// Beat positions in output frames. Beat 0 is the start of the first bar.
-struct BeatGrid {
+struct BeatGrid: Equatable {
     let period: Double
     private let lines: [Double]
     private let origin: Int

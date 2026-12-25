@@ -319,8 +319,8 @@ extension Project {
         segments[index].reviewed = mark == .unreviewed ? nil : (segments.compactMap(\.reviewed).max() ?? 0) + 1
         if mark == .keep {
             let card = Card(segment: segment)
-            let later = chapters[0].order == .auto ? firstCard(after: card) : nil
             cards.append(card)
+            let later = chapters[0].order == .auto ? firstCard(after: card.id) : nil
             chapters[0].cards.insert(card.id, at: later ?? chapters[0].cards.count)
         } else {
             let removed = Set(cards.filter { $0.segment == segment }.map(\.id))
@@ -329,19 +329,10 @@ extension Project {
         }
     }
 
-    private func firstCard(after card: Card) -> Int? {
-        let source = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
-        let segment = Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) })
-        func place(_ card: Card) -> (source: Source, start: CMTime)? {
-            guard let part = segment[card.segment], let source = source[part.source] else { return nil }
-            return (source, card.start?.time ?? part.range?.start.time ?? .zero)
-        }
-        guard let new = place(card) else { return nil }
-        let known = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
-        return chapters[0].cards.firstIndex { id in
-            guard let old = known[id].flatMap(place) else { return false }
-            return new.source.id == old.source.id ? new.start < old.start : new.source.isEarlier(than: old.source)
-        }
+    private func firstCard(after card: UUID) -> Int? {
+        let places = shootingPlaces()
+        guard let new = places[card] else { return nil }
+        return chapters[0].cards.firstIndex { places[$0].map { new < $0 } ?? false }
     }
 
     /// Framing a shot also keeps it.

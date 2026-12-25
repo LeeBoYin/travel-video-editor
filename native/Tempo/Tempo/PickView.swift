@@ -1,55 +1,19 @@
 import AVFoundation
 import SwiftUI
 
-/// Picking: the library on the left, the preview on the right and the shared storyboard below.
+/// Picking: the library on the left and the preview on the right.
 struct PickView: View {
     @Bindable var reviewer: Reviewer
-    /// Opens the framing editor for a clip.
-    let refine: (UUID) -> Void
     @State private var tileSize = 200.0
     @State private var rowHeight = 72.0
-    @AppStorage("boardHeight") private var boardHeight = 190.0
-    @AppStorage("boardFolded") private var boardFolded = false
-    @State private var resizing: Double?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HSplitView {
-                library
-                    .frame(minWidth: 300, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
-                PreviewPane(reviewer: reviewer)
-                    .frame(minWidth: 380, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(minHeight: 320, maxHeight: .infinity)
-            boardEdge
-            BoardStrip(reviewer: reviewer, folded: $boardFolded, refine: refine)
-                .frame(height: boardFolded ? 40 : boardHeight)
+        HSplitView {
+            library
+                .frame(minWidth: 300, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
+            PreviewPane(reviewer: reviewer)
+                .frame(minWidth: 380, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Theme.workspace)
-        .foregroundStyle(Theme.text)
-        .background(KeyMonitor(handle: handle))
-        .onChange(of: reviewer.store.folder) { reviewer.reset() }
-        .onChange(of: reviewer.store.catalog.clips) { reviewer.refresh() }
-        .onAppear { reviewer.refresh() }
-        .onDisappear { reviewer.monitor.close() }
-    }
-
-    /// `VSplitView` halves the window and ignores ideal heights, so the board keeps its own.
-    private var boardEdge: some View {
-        Divider()
-            .overlay {
-                Color.clear.frame(height: 8).contentShape(.rect)
-                    .pointerStyle(.rowResize)
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { drag in
-                            let start = resizing ?? boardHeight
-                            resizing = start
-                            boardFolded = false
-                            boardHeight = min(max(start - drag.translation.height, 110), 420)
-                        }
-                        .onEnded { _ in resizing = nil })
-            }
-            .zIndex(1)
     }
 
     // MARK: Library
@@ -146,59 +110,32 @@ struct PickView: View {
             .onChange(of: columns, initial: true) { reviewer.columns = columns }
         }
     }
-
-    // MARK: Keys
-
-    private func handle(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if modifiers == .option, Key(event) == .keep, reviewer.selection != nil {
-            if !event.isARepeat { reviewer.perform { reviewer.take(as: .keep, unsnapped: true) } }
-            return true
-        }
-        guard modifiers.isEmpty else { return false }
-        if let arrow = Key.arrow(event) {
-            reviewer.perform { reviewer.move(arrow.step, rows: arrow.rows) }
-            return true
-        }
-        guard let key = Key(event) else { return false }
-        // Holding a key must not review clip after clip.
-        guard !event.isARepeat else { return true }
-        switch key {
-        case .keep: reviewer.perform { reviewer.review(.keep) }
-        case .maybe: reviewer.perform { reviewer.review(.maybe) }
-        case .reject: reviewer.perform { reviewer.review(.reject) }
-        case .back: reviewer.perform { reviewer.takeBack() }
-        case .split: reviewer.perform { reviewer.split() }
-        case .play: reviewer.perform { reviewer.togglePlay() }
-        case .confirm:
-            guard reviewer.selection != nil else { return false }
-            reviewer.perform { reviewer.take(as: .keep) }
-        case .cancel: return reviewer.cancel()
-        }
-        return true
-    }
 }
 
 /// The letters sit next to each other for one hand. The key position is used when an input method
 /// such as Zhuyin gives the key another character.
 enum Key {
-    case back, reject, maybe, keep, split, play, confirm, cancel
+    case back, reject, maybe, keep, split, play, confirm, cancel, refine, previous, next, all
 
     init?(_ event: NSEvent) {
         switch event.keyCode {
         case 36, 76: self = .confirm; return
         case 53: self = .cancel; return
+        case 33: self = .previous; return
+        case 30: self = .next; return
         default: break
         }
         let typed = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let latin = typed.unicodeScalars.first.map { ("a"..."z").contains($0) } ?? false
-        let letter = latin ? typed : [1: "s", 6: "z", 7: "x", 8: "c", 9: "v", 49: " "][event.keyCode]
+        let letter = latin ? typed : [0: "a", 1: "s", 6: "z", 7: "x", 8: "c", 9: "v", 14: "e", 49: " "][event.keyCode]
         switch letter {
         case "z": self = .back
         case "x": self = .reject
         case "c": self = .maybe
         case "v": self = .keep
         case "s": self = .split
+        case "e": self = .refine
+        case "a": self = .all
         case " ": self = .play
         default: return nil
         }
@@ -213,6 +150,11 @@ enum Key {
         default: nil
         }
     }
+}
+
+extension NSEvent {
+    /// Modifier keys as they were when the event was sent, not when it is handled.
+    static var sentModifiers: ModifierFlags { NSApp.currentEvent?.modifierFlags ?? modifierFlags }
 }
 
 /// Sees keys before the focused control, unless the user is typing or a sheet is open.
@@ -250,8 +192,6 @@ struct ClipTile: View {
 
     private static let buttons = CGSize(width: 92, height: 32)
     private var target: Reviewer.Target { .clip(clip.id) }
-    /// As they were when the event was sent, not when it is handled.
-    private static var modifiers: NSEvent.ModifierFlags { NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags }
     private var selection: RangeSelection? { reviewer.selection.flatMap { $0.clip == clip.id ? $0 : nil } }
 
     var body: some View {
@@ -314,7 +254,15 @@ struct ClipTile: View {
         }
         .font(.caption)
         .contentShape(.rect)
-        .onTapGesture { reviewer.select(target, modifiers: Self.modifiers) }
+        .onTapGesture { reviewer.select(target, modifiers: NSEvent.sentModifiers) }
+        .gesture(toBoard)
+    }
+
+    /// Drags the clip to a place on the storyboard. On a filmstrip only the title does, the pictures choose a range.
+    private var toBoard: some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .global)
+            .onChanged { reviewer.carryClip(clip.id, to: $0.location) }
+            .onEnded { _ in reviewer.endBoardDrag() }
     }
 
     private var picture: some View {
@@ -353,15 +301,18 @@ struct ClipTile: View {
                 }
             }
             .gesture(SpatialTapGesture().onEnded { tap in
-                reviewer.select(target, at: tap.location.x / max(geometry.size.width, 1), modifiers: Self.modifiers)
+                reviewer.select(target, at: tap.location.x / max(geometry.size.width, 1), modifiers: NSEvent.sentModifiers)
             })
             .gesture(DragGesture(minimumDistance: 4)
                 .onChanged { drag in
                     let width = max(geometry.size.width, 1)
                     if !reviewer.isDragging { reviewer.beginRange(in: clip.id, at: drag.startLocation.x / width, slop: 9 / width) }
-                    reviewer.dragRange(to: drag.location.x / width, modifiers: Self.modifiers)
+                    let origin = geometry.frame(in: .global).origin
+                    reviewer.dragRange(to: drag.location.x / width, modifiers: NSEvent.sentModifiers,
+                                       point: CGPoint(x: origin.x + drag.location.x, y: origin.y + drag.location.y))
                 }
                 .onEnded { _ in reviewer.endRange() }, isEnabled: film)
+            .gesture(toBoard, isEnabled: !film)
         }
         .clipShape(.rect(cornerRadius: 5))
     }
@@ -498,7 +449,7 @@ private struct RangeOverlay: View {
 }
 
 /// SF Symbols has no magnet.
-private struct Magnet: Shape {
+struct Magnet: Shape {
     func path(in rect: CGRect) -> Path {
         Path { path in
             path.move(to: CGPoint(x: rect.minX, y: rect.minY))
@@ -511,7 +462,7 @@ private struct Magnet: Shape {
 }
 
 /// Reads the moving position alone, so skimming redraws one tile and not the whole grid.
-private struct SkimOverlay: View {
+struct SkimOverlay: View {
     let reviewer: Reviewer
     let film: Bool
 
@@ -538,49 +489,12 @@ private struct PreviewPane: View {
     var body: some View {
         VStack(spacing: 10) {
             title
-            surface
-                .overlay(alignment: .bottom) {
-                    if let notice = reviewer.notice {
-                        Text(notice)
-                            .font(.callout)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(.black.opacity(0.7), in: .capsule)
-                            .padding(10)
-                            .allowsHitTesting(false)
-                    }
-                }
+            StageArea(shows: reviewer.workspace == .pick && reviewer.framing == nil)
             Transport(reviewer: reviewer)
             actions
         }
         .padding(12)
         .background(Theme.panel)
-    }
-
-    @ViewBuilder private var surface: some View {
-        if let selection = reviewer.selection, !reviewer.monitor.playing {
-            HStack(spacing: 8) {
-                edge("起點", reviewer.edges.first, selection.range.start - selection.bounds.start)
-                edge("終點", reviewer.edges.last, selection.lastFrame - selection.bounds.start)
-            }
-        } else {
-            MonitorSurface(monitor: reviewer.monitor)
-        }
-    }
-
-    private func edge(_ name: String, _ still: SourcePreview, _ time: CMTime) -> some View {
-        VStack(spacing: 6) {
-            Color.black
-                .overlay {
-                    if let frame = still.frame { Image(decorative: frame.image, scale: 1).resizable().scaledToFit() }
-                    if let error = still.error {
-                        Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-                    }
-                }
-                .aspectRatio(16 / 9, contentMode: .fit)
-            Text("\(name) \(time.clock)").font(.caption).monospacedDigit().foregroundStyle(Theme.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var title: some View {
@@ -625,7 +539,97 @@ private struct PreviewPane: View {
     }
 }
 
-private struct MonitorSurface: View {
+/// Where a view wants the large picture.
+struct StageArea: View {
+    var shows = true
+
+    var body: some View {
+        Color.clear.anchorPreference(key: Key.self, value: .bounds) { shows ? $0 : nil }
+    }
+
+    struct Key: PreferenceKey {
+        static var defaultValue: Anchor<CGRect>? { nil }
+        static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
+    }
+}
+
+/// The large picture: the film, a clip, or the first and last picture of a range.
+/// There is one for all views. The film is prepared on its layer, and moving that layer to another view would undo it.
+struct Stage: View {
+    let reviewer: Reviewer
+
+    var body: some View {
+        let film = reviewer.film
+        ZStack {
+            PlayerSurface(player: film.playback.player, layer: film.playback.layer)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel("成片預覽")
+            // The film stays underneath while it gets ready.
+            if !film.isUp || reviewer.hover != nil {
+                stills.background(Theme.panel)
+            }
+            if film.waiting { ProgressView().controlSize(.small).padding(10).background(.black.opacity(0.6), in: .circle) }
+            if let error = film.playback.error {
+                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let notice = reviewer.notice {
+                Text(notice)
+                    .font(.callout)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.7), in: .capsule)
+                    .padding(10)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    @ViewBuilder private var stills: some View {
+        if reviewer.monitor.playing {
+            MonitorSurface(monitor: reviewer.monitor)
+        } else if let framing = reviewer.framing {
+            pair(framing.trim.sourceRange.start - framing.trim.playableRange.start,
+                 framing.trim.lastFrameTime - framing.trim.playableRange.start)
+        } else if let selection = reviewer.selection {
+            pair(selection.range.start - selection.bounds.start, selection.lastFrame - selection.bounds.start)
+        } else {
+            MonitorSurface(monitor: reviewer.monitor)
+        }
+    }
+
+    private func pair(_ first: CMTime, _ last: CMTime) -> some View {
+        HStack(spacing: 8) {
+            edge("起點", reviewer.edges.first, first, .start)
+            edge("終點", reviewer.edges.last, last, .end)
+        }
+    }
+
+    private func edge(_ name: String, _ still: SourcePreview, _ time: CMTime, _ end: Framing.Edge) -> some View {
+        VStack(spacing: 6) {
+            Color.black
+                .overlay {
+                    if let frame = still.frame { Image(decorative: frame.image, scale: 1).resizable().scaledToFit() }
+                    if let error = still.error {
+                        Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    // Shows which end is moving. Sliding moves both.
+                    if reviewer.isReframing, reviewer.activeEdge == nil || reviewer.activeEdge == end {
+                        Rectangle().strokeBorder(Theme.highlight, lineWidth: 2)
+                    }
+                }
+            Text("\(name) \(time.clock)").font(.caption).monospacedDigit().foregroundStyle(Theme.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct MonitorSurface: View {
     let monitor: Monitor
 
     var body: some View {
@@ -715,164 +719,5 @@ extension CMTime {
         guard isNumeric else { return "–" }
         let hundredths = Int((max(0, seconds) * 100).rounded())
         return String(format: "%d:%02d.%02d", hundredths / 6000, hundredths / 100 % 60, hundredths % 100)
-    }
-}
-
-// MARK: - Storyboard
-
-/// The storyboard shared with the other views. Cards are one size until lengths are shown by width.
-private struct BoardStrip: View {
-    let reviewer: Reviewer
-    @Binding var folded: Bool
-    let refine: (UUID) -> Void
-    @State private var cardWidth = 116.0
-
-    var body: some View {
-        let shots = reviewer.store.catalog.shots
-        VStack(spacing: 0) {
-            header(shots)
-            if !folded {
-                if shots.isEmpty {
-                    Text("按 V 留用的片段會依拍攝時間排在這裡")
-                        .foregroundStyle(Theme.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    cards(shots)
-                }
-            }
-        }
-        .background(Theme.panel)
-    }
-
-    private func header(_ shots: [Shot]) -> some View {
-        let short = shots.filter { $0.status == .short }.count
-        let total = RenderPlan.time(atFrame: shots.map(\.frames).reduce(0, +))
-        return HStack(spacing: 12) {
-            Text("故事板").font(.headline)
-            Text("\(shots.count) 段 · \(total.clock)").monospacedDigit().foregroundStyle(Theme.secondary)
-            if short > 0 {
-                Label("待調整 \(short)", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            }
-            Spacer()
-            Slider(value: $cardWidth, in: 80...240).frame(width: 90).controlSize(.small).accessibilityLabel("卡片大小")
-            Button { folded.toggle() } label: {
-                Image(systemName: folded ? "chevron.up" : "chevron.down").frame(width: 24, height: 24).contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(folded ? "展開故事板" : "收合故事板")
-        }
-        .font(.callout)
-        .padding(.horizontal, 12)
-        .frame(height: 40)
-    }
-
-    private func cards(_ shots: [Shot]) -> some View {
-        GeometryReader { geometry in
-            let columns = max(1, Int((geometry.size.width - 24 + 8) / (cardWidth + 8)))
-            ScrollViewReader { scroll in
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: 8), count: columns),
-                              alignment: .leading, spacing: 8) {
-                        ForEach(Array(shots.enumerated()), id: \.element.card) { index, shot in
-                            BoardCard(reviewer: reviewer, shot: shot, position: index + 1, refine: refine)
-                                .id(shot.card)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.bottom, 12)
-                }
-                .onChange(of: reviewer.focus) {
-                    if case .card(let id) = reviewer.focus { scroll.scrollTo(id) }
-                }
-                .onChange(of: shots.map(\.card)) { old, new in
-                    let known = Set(old)
-                    if let added = new.first(where: { !known.contains($0) }) { scroll.scrollTo(added) }
-                }
-            }
-            .onChange(of: columns, initial: true) { reviewer.boardColumns = columns }
-        }
-    }
-}
-
-private struct BoardCard: View {
-    let reviewer: Reviewer
-    let shot: Shot
-    let position: Int
-    let refine: (UUID) -> Void
-
-    private var target: Reviewer.Target { .card(shot.card) }
-
-    var body: some View {
-        let clip = reviewer.store.catalog.clip(ofCard: shot.card)
-        let focused = reviewer.focus == target, hovered = reviewer.hover == target
-        GeometryReader { geometry in
-            Group {
-                if let file = clip?.file {
-                    Thumbnail(file: file, time: shot.trim.sourceRange.start, range: shot.trim.sourceRange)
-                } else { Theme.raised }
-            }
-            .overlay { if hovered { SkimOverlay(reviewer: reviewer, film: false) } }
-            .contentShape(.rect)
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let point): reviewer.skim(target, at: min(max(point.x / max(geometry.size.width, 1), 0), 1))
-                case .ended: reviewer.endSkim(target)
-                }
-            }
-        }
-        .aspectRatio(16 / 9, contentMode: .fit)
-        .overlay(alignment: .topLeading) { badge("\(position)", Theme.text) }
-        .overlay(alignment: .bottomTrailing) { lengthBadge }
-        .clipShape(.rect(cornerRadius: 6))
-        .overlay {
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(focused ? Theme.highlight : hovered ? Theme.highlight.opacity(0.4) : .clear, lineWidth: 2)
-                .allowsHitTesting(false)
-        }
-        .onTapGesture(count: 2) { if let clip { refine(clip.id) } }
-        .simultaneousGesture(TapGesture().onEnded { reviewer.select(target) })
-        .contextMenu {
-            if let clip {
-                Button("精修取用範圍") { refine(clip.id) }
-                Button("顯示來源素材") { reviewer.revealSource(of: shot.card) }
-                Divider()
-                Button("移回未審　Z") { reviewer.perform { reviewer.review(.unreviewed, target) } }
-                Button("改為備用　C") { reviewer.perform { reviewer.review(.maybe, target) } }
-                Button("排除　X") { reviewer.perform { reviewer.review(.reject, target) } }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("故事板第 \(position) 段，\(clip?.name ?? "")，\(length)")
-        .accessibilityAddTraits(focused ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { reviewer.select(target) }
-    }
-
-    private var length: String {
-        let seconds = String(format: "%.1fs", Double(shot.frames) / 60)
-        return switch shot.status {
-        case .aligned(let beats): "\(beats) 拍"
-        case .seconds, .free, .short: seconds
-        }
-    }
-
-    @ViewBuilder private var lengthBadge: some View {
-        switch shot.status {
-        case .short: badge("⚠ " + length, .orange)
-        case .free: badge(length, Theme.free, symbol: "lock.open")
-        case .aligned, .seconds: badge(length, Theme.text)
-        }
-    }
-
-    private func badge(_ text: String, _ color: Color, symbol: String? = nil) -> some View {
-        HStack(spacing: 3) {
-            if let symbol { Image(systemName: symbol) }
-            Text(text).monospacedDigit()
-        }
-        .font(.caption2)
-        .foregroundStyle(color)
-        .padding(.horizontal, 5).padding(.vertical, 2)
-        .background(.black.opacity(0.65), in: .rect(cornerRadius: 4))
-        .padding(4)
-        .allowsHitTesting(false)
     }
 }

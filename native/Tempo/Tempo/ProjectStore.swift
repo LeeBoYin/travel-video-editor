@@ -39,6 +39,9 @@ final class ProjectStore {
     @ObservationIgnored private var writing: Task<Void, Never>?
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var gesture: String?
+    /// The project before the drag in progress. Saving and undo do not see the states in between.
+    @ObservationIgnored private var draftOrigin: Project?
+    @ObservationIgnored private var draftName = ""
     @ObservationIgnored private var generation = 0
 
     init(bookmarks: FolderBookmarks = .init(),
@@ -62,6 +65,7 @@ final class ProjectStore {
         let token = generation
         undoManager?.removeAllActions(withTarget: self)
         gesture = nil
+        draftOrigin = nil
         access = MediaFolderAccess(url)
         folder = url
         reading?.cancel()
@@ -167,6 +171,7 @@ final class ProjectStore {
     @discardableResult
     func edit<T>(_ name: String, gesture: String? = nil, _ change: (inout Project) throws -> T) rethrows -> T? {
         guard isReady else { return nil }
+        commitDraft()
         var next = project
         let result = try change(&next)
         guard next != project else { return result }
@@ -179,6 +184,34 @@ final class ProjectStore {
     }
 
     func endGesture() { gesture = nil }
+
+    /// Shows an edit while it is still being dragged. Each call starts again from the state before the drag.
+    func draft(_ name: String, _ change: (inout Project) -> Void) {
+        guard isReady else { return }
+        let origin = draftOrigin ?? project
+        draftOrigin = origin
+        draftName = name
+        var next = origin
+        change(&next)
+        next.copyMedia(from: project)
+        if next != project { project = next }
+    }
+
+    /// Makes the drag one undo step.
+    func commitDraft() {
+        guard draftOrigin != nil else { return }
+        let final = project
+        cancelDraft()
+        edit(draftName) { $0 = final }
+    }
+
+    func cancelDraft() {
+        guard let origin = draftOrigin else { return }
+        draftOrigin = nil
+        var restored = origin
+        restored.copyMedia(from: project)
+        if restored != project { project = restored }
+    }
 
     private func registerUndo(_ name: String, restoring old: Project) {
         guard let undoManager else { return }
@@ -193,6 +226,7 @@ final class ProjectStore {
         undoManager.registerUndo(withTarget: self) { store in
             MainActor.assumeIsolated {
                 store.gesture = nil
+                store.cancelDraft()
                 let replaced = store.project
                 store.registerUndo(name, restoring: replaced)
                 var restored = old
@@ -250,7 +284,7 @@ final class ProjectStore {
         // One write at a time, always of the latest state.
         while let writing { await writing.value }
         guard let disk, saveState != .saved else { return }
-        let snapshot = project, token = generation
+        let snapshot = draftOrigin ?? project, token = generation
         let task = Task {
             let failure: String?
             do {
@@ -262,7 +296,7 @@ final class ProjectStore {
             writing = nil
             guard token == generation else { return }
             if let failure { saveState = .failed(failure) }
-            else if project == snapshot { saveState = .saved }
+            else if (draftOrigin ?? project) == snapshot { saveState = .saved }
         }
         writing = task
         await task.value

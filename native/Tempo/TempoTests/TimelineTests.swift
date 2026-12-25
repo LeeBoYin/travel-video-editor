@@ -43,13 +43,14 @@ extension TimelineTests {
             playback.preview(playback.targetIndex)
             XCTAssertEqual(playback.targetIndex, 1)
             XCTAssertEqual(playback.frame, 30)
-            XCTAssertEqual(item.forwardPlaybackEndTime, RenderPlan.time(atFrame: 330))
+            XCTAssertEqual(playback.previewRange, 30..<330)
         }
         playback.preview(0, focused: true)
-        XCTAssertEqual(item.forwardPlaybackEndTime, RenderPlan.time(atFrame: 210))
+        XCTAssertEqual(playback.previewRange, 30..<210)
         playback.toggle()
         playback.seek(250)
         try await Task.sleep(for: .milliseconds(250))
+        // Changing it would restart the HDR conversion.
         XCTAssertFalse(item.forwardPlaybackEndTime.isValid)
         XCTAssertNil(playback.previewRange)
         XCTAssertFalse(playback.playing)
@@ -57,6 +58,17 @@ extension TimelineTests {
         XCTAssertTrue(playback.player.currentItem === item)
         playback.updateMix(.init(original: 0, music: 0.5))
         XCTAssertTrue(playback.player.currentItem === item)
+
+        // A part of the film stops on its own last picture. One that was left early never stops the next.
+        var ends = 0
+        playback.didEnd = { ends += 1 }
+        playback.play(0..<20)
+        playback.play(100..<130)
+        for _ in 0..<60 where playback.playing { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(playback.playing)
+        XCTAssertEqual(playback.frame, 129)
+        XCTAssertEqual(RenderPlan.wholeFrames(inSourceDuration: playback.player.currentTime()), 129)
+        XCTAssertEqual(ends, 1)
 
         playback.preview(1, focused: true)
         let older = Task { @MainActor in
@@ -72,7 +84,6 @@ extension TimelineTests {
         XCTAssertEqual(playback.timeline?.audio.plan.curve, .linear)
         XCTAssertEqual(playback.previewIndex, 1)
         XCTAssertEqual(playback.previewRange, 150..<330)
-        XCTAssertEqual(playback.player.currentItem?.forwardPlaybackEndTime, RenderPlan.time(atFrame: 330))
         XCTAssertTrue(playback.playing)
         playback.toggle()
         let pausedAt = playback.frame

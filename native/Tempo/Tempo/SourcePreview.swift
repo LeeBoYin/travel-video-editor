@@ -50,6 +50,12 @@ actor SourcePreviewReader: SourcePreviewReading {
                   proxy: media.proxy == nil ? nil : media)
     }
 
+    /// Fractions count the output frames of an unbroken part, from its first to its last.
+    init(folder: URL, media: MediaFile, imageLimit: CGFloat, trimRange: CMTimeRange) {
+        self.init(folder: folder, file: media.url, imageLimit: imageLimit, trimRange: trimRange, window: nil,
+                  proxy: media.proxy == nil ? nil : media)
+    }
+
     private init(folder: URL, file: URL, imageLimit: CGFloat, trimRange: CMTimeRange?, window: CMTimeRange?,
                  proxy: MediaFile?) {
         self.trimRange = trimRange

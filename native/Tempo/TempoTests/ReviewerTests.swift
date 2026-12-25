@@ -193,4 +193,219 @@ final class ReviewerTests: XCTestCase {
         XCTAssertTrue(timing(12.296).matches(timing(12.312)))
         XCTAssertFalse(timing(12.296).matches(timing(11.9)))
     }
+
+    // MARK: Storyboard
+
+    /// Cards of 100 × 50 in one row, in a view that starts at y 500 of the window.
+    private func layBoard(_ store: ProjectStore, _ reviewer: Reviewer) {
+        reviewer.board.layout = BoardLayout(widths: store.catalog.shots.map { _ in 100 }, cardHeight: 50, width: 1000)
+        reviewer.board.viewport = CGRect(x: 0, y: 500, width: 1000, height: 200)
+    }
+
+    private func middle(_ index: Int, _ reviewer: Reviewer) -> CGPoint {
+        let frame = reviewer.board.layout.frames[index]
+        return CGPoint(x: frame.midX, y: frame.midY + 500)
+    }
+
+    func testCardsMoveTogetherAsOneStepAndEscapeGivesUpTheDrag() async throws {
+        let (store, reviewer) = try await open(5)
+        for _ in 0..<4 { reviewer.review(.keep) }
+        layBoard(store, reviewer)
+        let cards = store.catalog.shots.map(\.card)
+
+        // One card, dropped after the last.
+        let end = CGPoint(x: 990, y: middle(0, reviewer).y)
+        reviewer.dragOnBoard(from: middle(0, reviewer), to: middle(2, reviewer))
+        XCTAssertEqual(board(store), ["001", "002", "003", "004"], "Nothing moves before the drop")
+        reviewer.dragOnBoard(from: middle(0, reviewer), to: end)
+        reviewer.endBoardDrag()
+        XCTAssertEqual(board(store), ["002", "003", "004", "001"])
+        XCTAssertEqual(store.project.chapters[0].order, .manual)
+        undo.undo()
+        XCTAssertEqual(board(store), ["001", "002", "003", "004"])
+        XCTAssertEqual(reviewer.landed, Set(cards))
+
+        // A frame around the middle two, then both to the front.
+        let below = CGPoint(x: middle(2, reviewer).x, y: 620)
+        reviewer.dragOnBoard(from: below, to: middle(1, reviewer))
+        reviewer.endBoardDrag()
+        XCTAssertEqual(reviewer.pickedCards, [cards[1], cards[2]])
+        reviewer.dragOnBoard(from: middle(2, reviewer), to: CGPoint(x: 2, y: middle(0, reviewer).y))
+        reviewer.endBoardDrag()
+        XCTAssertEqual(board(store), ["002", "003", "001", "004"])
+        XCTAssertEqual(reviewer.pickedCards, [cards[1], cards[2]], "Still chosen, to move on")
+
+        // Escape, while the button is still down.
+        reviewer.dragOnBoard(from: middle(0, reviewer), to: end)
+        XCTAssertTrue(reviewer.cancel())
+        reviewer.dragOnBoard(from: middle(0, reviewer), to: end)
+        XCTAssertNil(reviewer.carry)
+        reviewer.endBoardDrag()
+        XCTAssertEqual(board(store), ["002", "003", "001", "004"])
+
+        // Outside the storyboard nothing happens.
+        reviewer.dragOnBoard(from: middle(0, reviewer), to: end)
+        reviewer.dragOnBoard(from: middle(0, reviewer), to: CGPoint(x: 300, y: 100))
+        reviewer.endBoardDrag()
+        XCTAssertEqual(board(store), ["002", "003", "001", "004"])
+
+        // Rejecting both is one step too.
+        reviewer.review(.reject)
+        XCTAssertEqual(board(store), ["001", "004"])
+        undo.undo()
+        XCTAssertEqual(board(store), ["002", "003", "001", "004"])
+        XCTAssertEqual(reviewer.outOfShootingOrder, 3)
+        reviewer.restoreShootingOrder()
+        XCTAssertEqual(board(store), ["001", "002", "003", "004"])
+    }
+
+    func testClipsAndRangesDropAtAChosenPlace() async throws {
+        let (store, reviewer) = try await open(5, seconds: 6)
+        for _ in 0..<2 { reviewer.review(.keep) }
+        layBoard(store, reviewer)
+        let front = CGPoint(x: 2, y: middle(0, reviewer).y)
+
+        // The queue goes on as if the clip had been kept with the key.
+        let third = try XCTUnwrap(reviewer.visible.first?.id)
+        reviewer.carryClip(third, to: CGPoint(x: 300, y: 100))
+        reviewer.carryClip(third, to: front)
+        reviewer.endBoardDrag()
+        XCTAssertEqual(board(store), ["003", "001", "002"])
+        XCTAssertEqual(focused(reviewer), "004")
+
+        // Part of a clip. It leaves the filmstrip only over the storyboard.
+        layBoard(store, reviewer)
+        let fourth = try XCTUnwrap(reviewer.visible.first?.id)
+        reviewer.beginRange(in: fourth, at: 0.5, slop: 0)
+        reviewer.dragRange(to: 0.8, modifiers: [])
+        reviewer.endRange()
+        let range = try XCTUnwrap(reviewer.selection?.range)
+        reviewer.beginRange(in: fourth, at: 0.6, slop: 0)
+        reviewer.dragRange(to: 0.7, modifiers: [], point: front)
+        XCTAssertEqual(reviewer.carry, .range)
+        reviewer.endRange()
+        await reviewer.finishCuts()
+        let first = try XCTUnwrap(store.catalog.shots.first)
+        XCTAssertEqual(first.trim.sourceRange.start, range.start)
+        XCTAssertEqual(store.catalog.shots.count, 4)
+        undo.undo()
+        XCTAssertEqual(board(store), ["003", "001", "002"])
+    }
+
+    func testReframingShowsEachMoveButSavesOneStep() async throws {
+        let (store, reviewer) = try await open(2, seconds: 6)
+        store.setMusic(nil, rhythm: Rhythm(bpm: 120))
+        reviewer.review(.keep)
+        reviewer.review(.keep)
+        let cards = store.catalog.shots.map(\.card)
+        func trim() -> SlipTrim { store.catalog.shot(cards[0])!.trim }
+        let before = trim()
+
+        reviewer.refine(cards[0])
+        XCTAssertEqual(reviewer.framing?.trim, before)
+        reviewer.beginReframing(nil, at: before.startFrame + 10)
+        for step in 1...4 as ClosedRange<Int64> {
+            reviewer.reframe(to: before.startFrame + 10 + step * 10, slop: 0, modifiers: .option)
+            XCTAssertEqual(trim().startFrame, before.startFrame + step * 10, "The storyboard follows")
+        }
+        reviewer.endReframing()
+        undo.undo()
+        XCTAssertEqual(trim(), before)
+        XCTAssertEqual(reviewer.framing?.trim, before)
+
+        // Escape first gives up the drag, then leaves.
+        reviewer.beginReframing(.end, at: before.startFrame + before.frameCount)
+        reviewer.reframe(to: before.startFrame + 60, slop: 0, modifiers: [])
+        XCTAssertEqual(trim().frameCount, 60)
+        XCTAssertTrue(reviewer.cancel())
+        XCTAssertEqual(trim(), before)
+        XCTAssertNotNil(reviewer.framing)
+        reviewer.endReframing()
+        XCTAssertEqual(reviewer.activeEdge, .end, "Arrow keys go on with the end that was touched")
+        reviewer.nudge(-1, fine: true)
+        XCTAssertEqual(trim().frameCount, before.frameCount - 30)
+        undo.undo()
+        reviewer.activeEdge = nil
+
+        // Holding an arrow key is one step. Pressing it again is another.
+        reviewer.nudge(1, fine: true)
+        reviewer.nudge(1, fine: true, repeating: true)
+        reviewer.nudge(1, fine: true, repeating: true)
+        reviewer.nudge(1, fine: true)
+        XCTAssertEqual(trim().startFrame, before.startFrame + 24)
+        undo.undo()
+        XCTAssertEqual(trim().startFrame, before.startFrame + 18)
+        undo.undo()
+        XCTAssertEqual(trim(), before)
+
+        reviewer.refineNeighbour(1)
+        XCTAssertEqual(reviewer.framing?.card, cards[1])
+        XCTAssertTrue(reviewer.cancel())
+        XCTAssertNil(reviewer.framing)
+        XCTAssertEqual(reviewer.focus, .card(cards[1]))
+
+        // Several cards take one length. The rest of the storyboard is not touched.
+        reviewer.selectAll()
+        reviewer.setChosenBeats(6)
+        XCTAssertEqual(store.catalog.shots.map(\.frames), [180, 180])
+        XCTAssertEqual(reviewer.chosenBeats, 6)
+        reviewer.setChosenBeats(16)
+        XCTAssertEqual(store.catalog.shots.map(\.frames), [180, 180], "Six seconds cannot hold sixteen beats")
+        undo.undo()
+        XCTAssertEqual(trim(), before)
+    }
+
+    func testFilmPlaysPartsAndKeepsUpWithTheStoryboard() async throws {
+        let (store, reviewer) = try await open(3)
+        for _ in 0..<3 { reviewer.review(.keep) }
+        let film = reviewer.film, cards = store.catalog.shots.map(\.card)
+        XCTAssertEqual(film.ranges.map(\.frames), [0..<120, 120..<240, 240..<360])
+        XCTAssertEqual(film.seam(around: cards[0]), 0..<210)
+        XCTAssertEqual(film.seam(around: cards[1]), 30..<330)
+        XCTAssertEqual(film.seam(around: cards[2]), 150..<360)
+
+        reviewer.refine(cards[1])
+        film.play(110..<130)
+        XCTAssertTrue(film.playing, "Also while it is being put together")
+        await film.finishLoading()
+        XCTAssertTrue(film.isUp)
+        XCTAssertEqual(film.current, cards[0])
+        for _ in 0..<60 where film.playing { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(film.playback.frame, 129)
+        XCTAssertFalse(film.isUp, "Refining returns to its two pictures")
+        XCTAssertNil(film.current)
+
+        // An edit makes the film old. It is put together again before it plays.
+        film.seek(to: 200)
+        XCTAssertEqual(film.current, cards[1])
+        reviewer.stepLength(-1, fine: true)
+        let count = store.catalog.shots.map(\.frames).reduce(0, +)
+        XCTAssertLessThan(count, 360)
+        film.refresh(preparing: false)
+        XCTAssertFalse(film.isUp)
+        XCTAssertNil(film.playback.timeline)
+        film.play(0..<30)
+        await film.finishLoading()
+        XCTAssertEqual(film.playback.timeline?.plan.frameCount, count)
+        film.close()
+        reviewer.monitor.close()
+    }
+
+    func testEachWorkspaceKeepsItsOwnPlace() async throws {
+        let (store, reviewer) = try await open(4)
+        reviewer.review(.keep)
+        reviewer.review(.keep)
+        let clip = reviewer.focus, cards = store.catalog.shots.map(\.card)
+        XCTAssertEqual(focused(reviewer), "003")
+        reviewer.open(.board)
+        XCTAssertEqual(reviewer.focus, .card(cards[0]))
+        reviewer.move(1)
+        reviewer.open(.pick)
+        XCTAssertEqual(reviewer.focus, clip)
+        reviewer.open(.board)
+        XCTAssertEqual(reviewer.focus, .card(cards[1]))
+        reviewer.revealSource(of: cards[1])
+        XCTAssertEqual(reviewer.workspace, .pick)
+        XCTAssertEqual(focused(reviewer), "002")
+    }
 }

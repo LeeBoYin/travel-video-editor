@@ -11,6 +11,9 @@ struct TempoApp: App {
                 .preferredColorScheme(.dark)
         }
         .defaultSize(width: 1280, height: 800)
+        .commands {
+            CommandGroup(replacing: .newItem) { ProjectCommands(store: delegate.store) }
+        }
     }
 }
 
@@ -18,6 +21,11 @@ struct TempoApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = ProjectStore()
     private(set) lazy var reviewer = Reviewer(store: store)
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: { $0.pathExtension == ProjectPanels.type.preferredFilenameExtension }) else { return }
+        Task { await store.open(url) }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 

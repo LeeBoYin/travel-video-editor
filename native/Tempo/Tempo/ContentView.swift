@@ -23,9 +23,7 @@ struct ContentView: View {
     @State private var trialSelection: TrialSelection?
     @State private var export = ExportController()
 
-    @State private var showingImporter = false
     @State private var selection: Set<MediaFile> = []
-    @State private var importError: String?
     @State private var editingMusic = false
 
     private var soundtrack: Binding<Soundtrack> {
@@ -39,7 +37,6 @@ struct ContentView: View {
     }
 
     var body: some View {
-        let folder = store.folder
         let files = store.files
         let catalog = store.catalog
         let soundtrack = self.soundtrack
@@ -49,21 +46,24 @@ struct ContentView: View {
             catalog.clip(ofCard: shot.card)?.file.map { TimelineShot(file: $0, trim: shot.trim) }
         }
         let played = selectedFiles.isEmpty ? onBoard : selectedFiles.map { file in
-            TimelineShot(file: file, trim: catalog.shots.first { $0.source.path == file.relativePath }?.trim)
+            TimelineShot(file: file, trim: catalog.shots.first { $0.source.location == file.location }?.trim)
         }
-        Group {
-            if mode == .pick || mode == .board, folder != nil, store.isReady, !files.isEmpty {
-                WorkspaceView(reviewer: reviewer, soundtrack: soundtrack.wrappedValue, effects: effects) { editingMusic = true }
-            } else {
-                trialViews(folder, files, catalog, soundtrack, selectedFiles, onBoard, played)
+        // Stacked rather than inset: the split views inside ignore safe areas, so a bar would cover them.
+        VStack(spacing: 0) {
+            if store.isReady, store.scanning || !store.missingFolders.isEmpty { FolderStatusView(store: store) }
+            Group {
+                if !store.isReady || store.project.sources.isEmpty {
+                    StartView(store: store)
+                } else if mode == .pick || mode == .board {
+                    WorkspaceView(reviewer: reviewer, soundtrack: soundtrack.wrappedValue, effects: effects) { editingMusic = true }
+                } else {
+                    trialViews(files, catalog, soundtrack, selectedFiles, onBoard, played)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if export.status != .idle { ExportStatusView(export: export) }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if export.status != .idle {
-                ExportStatusView(export: export)
-            }
-        }
-        .navigationTitle(folder?.lastPathComponent ?? "Tempo")
+        .navigationTitle(store.name ?? "Tempo")
         .toolbar {
             Picker("模式", selection: $mode) {
                 Text("挑片").tag(Mode.pick)
@@ -76,23 +76,19 @@ struct ContentView: View {
 
             // A toolbar item that starts out empty never appears, so the condition stays out here.
             if store.isReady { SaveStatusView(store: store) }
-            Button("開啟資料夾", systemImage: "folder") { showingImporter = true }
-                .keyboardShortcut("o")
+            Button("加入素材資料夾", systemImage: "folder.badge.plus") { ProjectPanels.addFolders(to: store) }
+                .disabled(!store.isReady || store.scanning)
         }
-        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.folder]) { result in
-            switch result {
-            case let .success(url):
-                importError = nil
-                Task { await store.open(url) }
-            case let .failure(error):
-                importError = error.localizedDescription
-            }
+        .alert("無法完成", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) {
+        } message: {
+            Text(store.problem ?? "")
         }
         .sheet(item: Binding(get: { store.recovery }, set: { _ in })) { recovery in
             RecoveryView(recovery: recovery, store: store)
         }
         .sheet(isPresented: $editingMusic) { MusicEditor(store: store) }
-        .onChange(of: store.folder) {
+        .onChange(of: store.session) {
+            reviewer.reset()
             editingMusic = false
             selection = []
             effects = RenderPlan.Effects()
@@ -110,17 +106,16 @@ struct ContentView: View {
     }
 
     /// The Phase 0 views, kept until the finished film is checked and exported from the storyboard.
-    private func trialViews(_ folder: URL?, _ files: [MediaFile], _ catalog: Catalog, _ soundtrack: Binding<Soundtrack>,
+    private func trialViews(_ files: [MediaFile], _ catalog: Catalog, _ soundtrack: Binding<Soundtrack>,
                             _ selectedFiles: [MediaFile], _ onBoard: [TimelineShot], _ played: [TimelineShot]) -> some View {
         NavigationSplitView {
             Group {
-                if mode == .editTrial, let folder {
+                if mode == .editTrial {
                     List(catalog.clips.filter { $0.file != nil }) { clip in
-                        TrialClipCard(folder: folder, clip: clip, selected: trialSelection?.segment == clip.id) {
+                        TrialClipCard(clip: clip, selected: trialSelection?.segment == clip.id) {
                             trialSelection = TrialSelection(clip: clip, fraction: $0)
                         }
                     }
-                    .id(folder)
                 } else {
                     List(files, selection: $selection) { file in
                         Text(file.relativePath)
@@ -131,22 +126,11 @@ struct ContentView: View {
                     }
                 }
             }
-            .overlay {
-                if store.opening {
-                    ProgressView("正在讀取素材資料夾")
-                } else if let error = store.error ?? importError {
-                    ContentUnavailableView("無法開啟專案", systemImage: "exclamationmark.triangle",
-                                           description: Text(error))
-                } else if folder != nil && files.isEmpty {
-                    ContentUnavailableView("沒有影片", systemImage: "film",
-                                           description: Text("支援 MOV、MP4"))
-                }
-            }
             .navigationSplitViewColumnWidth(min: 220, ideal: 290)
         } detail: {
-            if mode == .editTrial, let folder, let trialSelection {
+            if mode == .editTrial, let trialSelection {
                 let place = catalog.shots.firstIndex { catalog.clip(ofCard: $0.card)?.id == trialSelection.segment }
-                TrialPreviewView(folder: folder, selection: trialSelection, trim: place.map { catalog.shots[$0].trim },
+                TrialPreviewView(selection: trialSelection, trim: place.map { catalog.shots[$0].trim },
                                  sequence: place == nil ? onBoard + [TimelineShot(file: trialSelection.file)] : onBoard,
                                  position: place ?? onBoard.count, soundtrack: soundtrack, effects: $effects,
                                  setTrim: { trim in
@@ -155,18 +139,18 @@ struct ContentView: View {
                                      }
                                  }, endTrim: store.endGesture)
                     .id(trialSelection.segment)
-            } else if mode == .timeline, let folder, !played.isEmpty {
-                TimelineView(folder: folder, shots: played, soundtrack: soundtrack,
-                             effects: $effects, export: export) { editingMusic = true }
-                    .id(ComparisonView.Request(folder: folder, files: played.map(\.file)))
-            } else if mode == .comparison, let folder, !selectedFiles.isEmpty {
-                ComparisonView(folder: folder, files: selectedFiles)
-                    .id(ComparisonView.Request(folder: folder, files: selectedFiles))
+            } else if mode == .timeline, !played.isEmpty {
+                TimelineView(shots: played, soundtrack: soundtrack,
+                             effects: $effects, export: export, store: store) { editingMusic = true }
+                    .id(played.map(\.file))
+            } else if mode == .comparison, !selectedFiles.isEmpty {
+                ComparisonView(files: selectedFiles)
+                    .id(selectedFiles)
             } else {
                 ContentUnavailableView(
-                    folder == nil ? "開啟素材資料夾" : "選取影片",
-                    systemImage: folder == nil ? "folder" : "film",
-                    description: folder != nil && mode != .editTrial ? Text("可選多部影片，依清單順序串接") : nil
+                    "選取影片",
+                    systemImage: "film",
+                    description: mode != .editTrial ? Text("可選多部影片，依清單順序串接") : nil
                 )
             }
         }
@@ -362,12 +346,6 @@ private struct ExportStatusView: View {
 }
 
 private struct ComparisonView: View {
-    struct Request: Hashable {
-        let folder: URL
-        let files: [MediaFile]
-    }
-
-    let folder: URL
     let files: [MediaFile]
     @State private var playback = ComparisonPlayback()
     @State private var scrubFrame: Double?
@@ -405,10 +383,10 @@ private struct ComparisonView: View {
                 ProgressView("正在準備雙預覽")
             }
         }
-        .task { await playback.load(folder: folder, files: files) }
+        .task { await playback.load(files: files) }
         .onDisappear { playback.close() }
         .sheet(item: $metadataFile) { file in
-            MetadataSheet(folder: folder, file: file)
+            MetadataSheet(file: file)
         }
     }
 
@@ -481,7 +459,7 @@ private struct ComparisonView: View {
                               || playback.markers.contains(where: { $0.id == position.frame }))
                 Menu("跳回標記") {
                     ForEach(playback.markers) { marker in
-                        Button("第 \(marker.id) 幀 · \(marker.position.sourceID)") {
+                        Button("第 \(marker.id) 幀 · \((marker.position.sourceID as NSString).lastPathComponent)") {
                             playback.seek(to: marker.id)
                         }
                     }
@@ -492,7 +470,7 @@ private struct ComparisonView: View {
                 Spacer()
 
                 Button("中繼資料", systemImage: "info.circle") {
-                    metadataFile = files.first { $0.relativePath == position.sourceID }
+                    metadataFile = files.first { $0.url.path == position.sourceID }
                 }
             }
         }
@@ -501,7 +479,7 @@ private struct ComparisonView: View {
     private func timeDetails(_ position: ComparisonPlayback.Position) -> some View {
         let outputTime = RenderPlan.time(atFrame: position.frame)
         return VStack(alignment: .leading, spacing: 6) {
-            LabeledContent("目前原檔", value: position.sourceID)
+            LabeledContent("目前原檔", value: (position.sourceID as NSString).lastPathComponent)
             LabeledContent("來源 PTS", value: position.samplePTS.map {
                 "\($0.value) · timebase 1/\($0.timescale) 秒"
             } ?? "無法取得")
@@ -545,7 +523,6 @@ struct PlayerSurface: NSViewRepresentable {
 
 private struct MetadataSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let folder: URL
     let file: MediaFile
     @State private var metadata: MediaMetadata?
     @State private var error: String?
@@ -572,8 +549,6 @@ private struct MetadataSheet: View {
         }
         .frame(width: 560, height: 480)
         .task {
-            let hasAccess = folder.startAccessingSecurityScopedResource()
-            defer { if hasAccess { folder.stopAccessingSecurityScopedResource() } }
             do {
                 let result = try await MediaMetadataReader.read(file.url)
                 try Task.checkCancellation()

@@ -31,11 +31,18 @@ final class ReviewerTests: XCTestCase {
     private func reopen() async throws -> (ProjectStore, Reviewer) {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent))
         let support = root.appending(path: "support")
-        let store = ProjectStore(bookmarks: FolderBookmarks(defaults: defaults)) { ProjectDisk(folder: $0, support: support) }
+        let store = ProjectStore(bookmarks: Bookmarks(defaults: defaults)) { ProjectDisk(package: $0, support: support) }
         undo = UndoManager()
         store.undoManager = undo
         let reviewer = Reviewer(store: store)
-        await store.open(folder)
+        let package = root.appending(path: "film.tempo")
+        if FileManager.default.fileExists(atPath: package.path) {
+            await store.open(package)
+        } else {
+            await store.create(at: package)
+            await store.add([folder])
+        }
+        undo.removeAllActions()
         await store.finishReading()
         reviewer.reset()
         return (store, reviewer)
@@ -183,7 +190,7 @@ final class ReviewerTests: XCTestCase {
         for name in ["DJI_1_D.MP4", "DJI_1_D.LRF", "VID_2018_091.mp4", "LRV_2018_091.lrv", "IMG_1.MOV", "LRV_other.lrv"] {
             try Data("x".utf8).write(to: folder.appending(path: name))
         }
-        let files = try MediaFolder.files(in: folder)
+        let files = try MediaFolder.files(in: folder, id: UUID())
         XCTAssertEqual(files.map { $0.proxy?.lastPathComponent }, ["DJI_1_D.LRF", nil, "LRV_2018_091.lrv"])
 
         func timing(_ seconds: Double) -> VideoTrackTiming {

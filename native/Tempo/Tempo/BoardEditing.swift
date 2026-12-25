@@ -322,8 +322,9 @@ extension Reviewer {
 
     func refine(_ card: UUID) {
         endReframing()
-        guard let next = Framing(card, in: store.project), let file = catalog.clip(ofCard: card)?.file,
-              let folder = store.folder else { return say("素材還沒讀完，稍後再精修") }
+        guard let next = Framing(card, in: store.project), let file = catalog.clip(ofCard: card)?.file else {
+            return say("素材還沒讀完，稍後再精修")
+        }
         let same = framing?.trim.playableRange == next.trim.playableRange
             && framing.flatMap { catalog.clip(ofCard: $0.card)?.file } == file
         picked = []
@@ -336,7 +337,7 @@ extension Reviewer {
         show(focus)
         if !same {
             for (still, frame) in framingEdges(next) {
-                still.replace(SourcePreviewReader(folder: folder, media: file, imageLimit: 960, trimRange: next.trim.playableRange),
+                still.replace(SourcePreviewReader(media: file, imageLimit: 960, trimRange: next.trim.playableRange),
                               at: frame, moving: false)
             }
         } else { showFraming(moving: false) }

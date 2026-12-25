@@ -5,7 +5,6 @@ import Observation
 @MainActor @Observable
 final class Film {
     private struct Contents: Equatable {
-        var folder: URL
         var cards: [UUID]
         var shots: [TimelineShot]
         var music: URL?
@@ -41,12 +40,11 @@ final class Film {
     var playing: Bool { playback.playing || waiting }
 
     private var contents: Contents? {
-        guard let folder = store.folder else { return nil }
         let catalog = store.catalog
         let found = catalog.shots.compactMap { shot in
             catalog.clip(ofCard: shot.card)?.file.map { (shot.card, TimelineShot(file: $0, trim: shot.trim)) }
         }
-        return found.isEmpty ? nil : Contents(folder: folder, cards: found.map(\.0), shots: found.map(\.1),
+        return found.isEmpty ? nil : Contents(cards: found.map(\.0), shots: found.map(\.1),
                                               music: soundtrack.url, transition: soundtrack.transition,
                                               gains: soundtrack.gains, effects: effects)
     }
@@ -142,7 +140,7 @@ final class Film {
             guard !Task.isCancelled else { return }
             delayed = false
             let settings = soundtrack
-            await playback.load(folder: next.folder, shots: next.shots, soundtrack: settings, effects: next.effects)
+            await playback.load(shots: next.shots, soundtrack: settings, effects: next.effects)
             guard !Task.isCancelled else { return }
             if settings != soundtrack { playback.updateMix(soundtrack) }
             if playback.error != nil { wanted = nil }

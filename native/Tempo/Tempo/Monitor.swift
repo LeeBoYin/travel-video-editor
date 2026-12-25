@@ -24,16 +24,14 @@ final class Monitor {
     var rate: Float = 1 { didSet { if playing { player.rate = rate } } }
     var muted = false { didSet { player.isMuted = muted } }
 
-    @ObservationIgnored private var folder: URL?
     @ObservationIgnored private var clock: Any?
     @ObservationIgnored private var end: NSObjectProtocol?
     @ObservationIgnored private var starting: Task<Void, Never>?
 
-    func show(_ next: Content?, in folder: URL?, at target: CMTime? = nil, moving: Bool = false) {
+    func show(_ next: Content?, at target: CMTime? = nil, moving: Bool = false) {
         if playing { halt() }
         showsPlayer = false
-        self.folder = folder
-        guard let next, let folder else {
+        guard let next else {
             content = nil
             still.close()
             return
@@ -43,7 +41,7 @@ final class Monitor {
         let start = next.range?.start ?? .zero
         time = bounded(target ?? start)
         if changed {
-            still.replace(SourcePreviewReader(folder: folder, media: next.file, imageLimit: 1280, window: next.range),
+            still.replace(SourcePreviewReader(media: next.file, imageLimit: 1280, window: next.range),
                           at: fraction(time), moving: moving)
         } else if moving {
             still.move(to: fraction(time))

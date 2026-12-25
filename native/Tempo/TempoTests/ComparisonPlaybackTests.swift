@@ -15,7 +15,7 @@ final class ComparisonPlaybackTests: XCTestCase {
 
         let playback = ComparisonPlayback()
         defer { playback.close() }
-        await playback.load(folder: folder, files: try MediaFolder.files(in: folder))
+        await playback.load(files: try MediaFolder.files(in: folder, id: UUID()))
         let plan = try XCTUnwrap(playback.plan)
         let cut = plan.segments[1].outputFrames.lowerBound
 
@@ -33,13 +33,13 @@ final class ComparisonPlaybackTests: XCTestCase {
         playback.seek(to: cut + 3)
         try await waitForSeek(playback)
         XCTAssertEqual(playback.position?.frame, cut + 3)
-        XCTAssertEqual(playback.position?.sourceID, "second.mov")
+        XCTAssertEqual(playback.position?.sourceID.hasSuffix("/second.mov"), true)
         XCTAssertEqual(playback.composedPlayer.currentTime(), RenderPlan.time(atFrame: cut + 3))
         XCTAssertEqual(playback.originalPlayer.currentTime(), CMTime(value: 1, timescale: 30))
 
         playback.seek(to: marker.id)
         try await waitForSeek(playback)
-        XCTAssertEqual(playback.position?.sourceID, "first.mov")
+        XCTAssertEqual(playback.position?.sourceID.hasSuffix("/first.mov"), true)
         XCTAssertEqual(playback.composedPlayer.currentTime(), RenderPlan.time(atFrame: marker.id))
         XCTAssertEqual(playback.originalPlayer.currentTime(), marker.position.originalSeekTime)
     }
@@ -108,7 +108,7 @@ final class ComparisonPlaybackTests: XCTestCase {
 
         let playback = ComparisonPlayback()
         defer { playback.close() }
-        await playback.load(folder: folder, files: try MediaFolder.files(in: folder))
+        await playback.load(files: try MediaFolder.files(in: folder, id: UUID()))
         playback.seek(to: 3)
         try await waitForSeek(playback)
         let position = try XCTUnwrap(playback.position)

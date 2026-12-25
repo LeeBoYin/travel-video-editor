@@ -1,18 +1,18 @@
 import AVFoundation
 import Observation
 
-/// Keeps the folder readable for as long as AVPlayer can request bytes from it.
+/// Permission to use a file or folder the user picked, for as long as this object lives.
 final class MediaFolderAccess {
-    private let folder: URL
+    let url: URL
     private let hasAccess: Bool
 
-    init(_ folder: URL) {
-        self.folder = folder
-        hasAccess = folder.startAccessingSecurityScopedResource()
+    init(_ url: URL) {
+        self.url = url
+        hasAccess = url.startAccessingSecurityScopedResource()
     }
 
     deinit {
-        if hasAccess { folder.stopAccessingSecurityScopedResource() }
+        if hasAccess { url.stopAccessingSecurityScopedResource() }
     }
 }
 
@@ -60,7 +60,6 @@ final class ComparisonPlayback {
     private(set) var error: String?
     private(set) var truncatedSources: Set<RenderPlan.SourceID> = []
 
-    @ObservationIgnored private var access: MediaFolderAccess?
     @ObservationIgnored private var sources: [RenderPlan.SourceID: Source] = [:]
     @ObservationIgnored private var originalID: RenderPlan.SourceID?
     @ObservationIgnored private var timeObservation: Any?
@@ -81,10 +80,9 @@ final class ComparisonPlayback {
         }
     }
 
-    func load(folder: URL, files: [MediaFile]) async {
+    func load(files: [MediaFile]) async {
         close()
         let generation = generation
-        let access = MediaFolderAccess(folder)
         do {
             var clips: [RenderPlan.Clip] = []
             var truncated: Set<RenderPlan.SourceID> = []
@@ -96,16 +94,15 @@ final class ComparisonPlayback {
                 guard let range = original.playableTimeRanges.max(by: { $0.duration < $1.duration }),
                       let frameCount = RenderPlan.wholeFrames(inSourceDuration: range.duration),
                       frameCount > 0 else { throw PreviewError.noPlayableVideo }
-                if original.playableTimeRanges.count > 1 { truncated.insert(file.relativePath) }
-                clips.append(.init(sourceID: file.relativePath, sourcePlaybackRange: range,
+                if original.playableTimeRanges.count > 1 { truncated.insert(file.url.path) }
+                clips.append(.init(sourceID: file.url.path, sourcePlaybackRange: range,
                                    geometry: original.geometry, frameCount: frameCount))
-                loaded[file.relativePath] = Source(original: original, canReadSamples: supportsCursor)
+                loaded[file.url.path] = Source(original: original, canReadSamples: supportsCursor)
             }
             let plan = try RenderPlan(clips: clips)
             let result = try VideoCompositionBuilder.build(plan: plan, sources: loaded.mapValues(\.original))
             try Task.checkCancellation()
             guard self.generation == generation else { return }
-            self.access = access
             self.sources = loaded
             truncatedSources = truncated
             self.plan = plan
@@ -141,7 +138,6 @@ final class ComparisonPlayback {
         clockStatus = nil
         composedPlayer.replaceCurrentItem(with: nil)
         originalPlayer.replaceCurrentItem(with: nil)
-        access = nil
         sources = [:]
         originalID = nil
         plan = nil

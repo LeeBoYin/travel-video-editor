@@ -147,7 +147,7 @@ final class Reviewer {
 
     // MARK: Showing
 
-    /// Call when the folder changes or its videos have been read.
+    /// Call when the folders change or its videos have been read.
     func refresh() {
         if !exists(focus) { focus = visible.first.map { .clip($0.id) } }
         if !exists(hover) { hover = nil }
@@ -195,7 +195,7 @@ final class Reviewer {
 
     func show(_ target: Target?, at time: CMTime? = nil, moving: Bool = false) {
         if film.isUp || film.waiting { film.hide() }
-        monitor.show(content(target), in: store.folder, at: time, moving: moving)
+        monitor.show(content(target), at: time, moving: moving)
     }
 
     func setFilter(_ next: Filter) {
@@ -263,9 +263,9 @@ final class Reviewer {
         }
         if hover != target {
             hover = target
-            monitor.show(content(target), in: store.folder, moving: true)
+            monitor.show(content(target), moving: true)
         }
-        monitor.show(content(target), in: store.folder, at: monitor.time(at: fraction), moving: true)
+        monitor.show(content(target), at: monitor.time(at: fraction), moving: true)
         if case .clip(let id) = target { pointed = (id, monitor.time) }
     }
 
@@ -420,7 +420,7 @@ final class Reviewer {
 
     /// `slop` is how close, as a part of the width, counts as grabbing an edge of the range.
     func beginRange(in id: UUID, at fraction: Double, slop: Double) {
-        guard let clip = catalog.clip(id), let bounds = clip.range, let file = clip.file, let folder = store.folder else {
+        guard let clip = catalog.clip(id), let bounds = clip.range, let file = clip.file else {
             return say(Project.SplitProblem.unread.localizedDescription)
         }
         func time(_ fraction: Double) -> CMTime {
@@ -441,7 +441,7 @@ final class Reviewer {
             }
         } else {
             for still in [edges.first, edges.last] {
-                still.replace(SourcePreviewReader(folder: folder, media: file, imageLimit: 960, window: bounds),
+                still.replace(SourcePreviewReader(media: file, imageLimit: 960, window: bounds),
                               at: fraction, moving: true)
             }
         }

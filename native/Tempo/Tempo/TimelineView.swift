@@ -3,12 +3,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct TimelineView: View {
-    let folder: URL
     let shots: [TimelineShot]
     @Binding var soundtrack: Soundtrack
     @Binding var effects: RenderPlan.Effects
     var initialPreview: Int? = nil
     var export: ExportController? = nil
+    /// The project the film is exported from.
+    var store: ProjectStore? = nil
     var editMusic: (() -> Void)? = nil
 
     private struct Request: Hashable {
@@ -87,7 +88,7 @@ struct TimelineView: View {
                           gains: soundtrack.gains, effects: effects, shots: shots)) {
             scrub = nil
             let requested = soundtrack
-            await playback.load(folder: folder, shots: shots, soundtrack: requested,
+            await playback.load(shots: shots, soundtrack: requested,
                                 effects: effects, initialPreview: initialPreview)
             if !Task.isCancelled, requested != soundtrack { playback.updateMix(soundtrack) }
         }
@@ -101,15 +102,15 @@ struct TimelineView: View {
 
     private func chooseDestination(_ export: ExportController) {
         guard !export.isRunning else { return }
-        let snapshot = ExportSnapshot(folder: folder, shots: shots,
+        let snapshot = ExportSnapshot(access: store.map { Array($0.links.values) } ?? [], shots: shots,
                                       soundtrack: soundtrack, effects: effects)
         let panel = NSSavePanel()
-        let delegate = ExportSavePanelDelegate()
+        let delegate = NewFilePanelDelegate(store: store)
         panel.delegate = delegate
         panel.title = "匯出 MP4"
         panel.prompt = "匯出"
         panel.message = "請選擇新的檔名，避免覆寫既有檔案。"
-        panel.nameFieldStringValue = folder.lastPathComponent + ".mp4"
+        panel.nameFieldStringValue = (store?.name ?? "Tempo") + ".mp4"
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.canCreateDirectories = true
         let response = withExtendedLifetime(delegate) { panel.runModal() }
@@ -141,7 +142,7 @@ struct TimelineView: View {
         }
         HStack {
             Text("\(shots.count) 段").foregroundStyle(.secondary)
-            Text(plan.sourcePosition(atOutputFrame: frame)?.sourceID ?? "")
+            Text(plan.sourcePosition(atOutputFrame: frame)?.sourceID.split(separator: "/").last ?? "")
                 .lineLimit(1).truncationMode(.middle)
             Spacer()
             Text("第 \(frame + 1) / \(plan.frameCount) 格").monospacedDigit()
@@ -187,11 +188,21 @@ struct TimelineView: View {
     }
 }
 
-private final class ExportSavePanelDelegate: NSObject, NSOpenSavePanelDelegate {
+/// Never replaces a file, and never writes among the footage.
+final class NewFilePanelDelegate: NSObject, NSOpenSavePanelDelegate {
+    private let store: ProjectStore?
+
+    init(store: ProjectStore?) { self.store = store }
+
     func panel(_ sender: Any, validate url: URL) throws {
         guard FileManager.default.fileExists(atPath: url.path) == false else {
             throw CocoaError(.fileWriteFileExists, userInfo: [
                 NSLocalizedDescriptionKey: "這個檔名已存在，請改用新的檔名。"
+            ])
+        }
+        if let folder = MainActor.assumeIsolated({ store?.folder(containing: url) }) {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [
+                NSLocalizedDescriptionKey: "「\(folder.name)」是素材資料夾，Tempo 不會寫入。請選擇其他位置。"
             ])
         }
     }

@@ -28,9 +28,9 @@ struct Timeline {
               let capacity = RenderPlan.wholeFrames(inSourceDuration: span.duration),
               let window = trim ?? SlipTrim(playableRange: span, frameCount: min(120, capacity)),
               let playable = ranges.first(where: { $0.containsTimeRange(window.sourceRange) }) else {
-            throw VideoCompositionBuilder.BuildError.rangeOutsideSource(file.relativePath)
+            throw VideoCompositionBuilder.BuildError.rangeOutsideSource(file.url.path)
         }
-        return .init(sourceID: file.relativePath, sourcePlaybackRange: window.sourceRange,
+        return .init(sourceID: file.url.path, sourcePlaybackRange: window.sourceRange,
                      geometry: geometry, frameCount: window.frameCount, playableRange: playable)
     }
 
@@ -43,9 +43,9 @@ struct Timeline {
             try Task.checkCancellation()
             let file = shot.file
             let source: OriginalVideo
-            if let loaded = sources[file.relativePath] { source = loaded }
+            if let loaded = sources[file.url.path] { source = loaded }
             else { source = try await OriginalVideo.load(url: file.url) }
-            sources[file.relativePath] = source
+            sources[file.url.path] = source
             clips.append(try clip(file: file, geometry: source.geometry,
                                   ranges: source.playableTimeRanges, trim: shot.trim))
         }
@@ -114,7 +114,7 @@ final class TimelinePlayback {
     private(set) var previewIndex: Int?
     private(set) var previewRange: Range<Int64>?
 
-    func load(folder: URL, shots: [TimelineShot], soundtrack: Soundtrack,
+    func load(shots: [TimelineShot], soundtrack: Soundtrack,
               effects: RenderPlan.Effects, initialPreview: Int? = nil) async {
         guard !Task.isCancelled else { return }
         // Retain the request across multiple cancelled builds while comparing settings.
@@ -123,7 +123,7 @@ final class TimelinePlayback {
         close()
         pendingResume = resume
         let token = revision
-        let resources = ([folder] + [soundtrack.url].compactMap { $0 }).map(MediaFolderAccess.init)
+        let resources = [soundtrack.url].compactMap { $0 }.map(MediaFolderAccess.init)
         do {
             let result = try await Timeline.build(shots: shots, music: soundtrack.url, effects: effects,
                                                   transition: soundtrack.transition, gains: soundtrack.gains)

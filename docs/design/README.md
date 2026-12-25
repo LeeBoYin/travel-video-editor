@@ -1,10 +1,10 @@
 # Tempo 設計交接 · PRD v1.18
 
-**v1.18 新增產品範圍 D41～D47。** 多資料夾專案、素材唯讀、背景分析與標籤、故事板插入照片、AI 配樂已確認列入 1.0。匯入與分析畫面直接在 App 實作，不另做網頁試用稿。
+**v1.18 新增產品範圍 D41～D48。** 多資料夾專案、素材唯讀、背景分析與標籤、故事板插入照片、天氣、AI 配樂已確認列入 1.0。匯入與分析畫面直接在 App 實作，不另做網頁試用稿。
 
 > **接續用開場白**
 >
-> 繼續 Tempo 的產品 UI/UX 設計。先讀 docs/design/README.md，沿用 D27～D47，先討論總覽中已有配樂的群組拆合、換歌與復原。只提案，先不做原型、不改規格或 App。
+> 繼續 Tempo 的產品 UI/UX 設計。先讀 docs/design/README.md，沿用 D27～D48，先討論總覽中已有配樂的群組拆合、換歌與復原。只提案，先不做原型、不改規格或 App。
 
 ## 最短閱讀路徑
 
@@ -12,7 +12,7 @@
 |---|---|
 | 接續總覽與配樂 | [決策 D27～D37](DECISIONS.md#groups) → [章節與總覽](INTERACTIONS.md#overview) → [僅原音](INTERACTIONS.md#source-only) → [待決項目](DECISIONS.md#open) |
 | 接續故事板設計 | [故事板編排](INTERACTIONS.md#storyboard) → [配樂與節奏](INTERACTIONS.md#music) → [待決項目](DECISIONS.md#open) |
-| 回查選擇與理由 | [47 項設計決策](DECISIONS.md)，已確認、待確認、未來探索分開 |
+| 回查選擇與理由 | [48 項設計決策](DECISIONS.md)，已確認、待確認、未來探索分開 |
 | 查分割、取景與音樂 | [分割合併](INTERACTIONS.md#split) · [雙畫面與精修](INTERACTIONS.md#trim) · [配樂變更](INTERACTIONS.md#music) · [短素材](INTERACTIONS.md#short) |
 | 看版面與操作手感 | [設計系統 §5～6](../DESIGN_SYSTEM.md) · [代表稿索引、開啟方式及差異](prototypes/README.md) |
 | 對照需求與實作 | [PRD](../PRD.md) §3.3～3.7、§4.3～4.6、§5.1、§6、§8 → [25 個驗收情境](INTERACTIONS.md#checks) |

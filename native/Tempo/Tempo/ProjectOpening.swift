@@ -44,6 +44,17 @@ enum ProjectPanels {
         Task { await store.addActivities(panel.urls) }
     }
 
+    static func splitTrips(in store: ProjectStore) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.folder] + ActivityFile.types.sorted().compactMap { UTType(filenameExtension: $0) }
+        panel.message = "選擇一趟或好幾趟的素材資料夾，也可以一起選活動記錄。Tempo 會先建議怎麼分成幾部片，不會更動素材。"
+        panel.prompt = "讀取"
+        guard panel.runModal() == .OK else { return }
+        store.splitTrips(in: panel.urls)
+    }
+
     static func relink(_ folder: Project.Folder, in store: ProjectStore) {
         guard let url = chooseFolders("「\(folder.name)」現在在哪裡？", prompt: "指定", several: false).first else { return }
         Task { await store.relink(folder, to: url) }
@@ -66,6 +77,7 @@ struct ProjectCommands: View {
     var body: some View {
         Button("新專案…") { ProjectPanels.create(in: store) }.keyboardShortcut("n")
         Button("開啟專案…") { ProjectPanels.open(in: store) }.keyboardShortcut("o")
+        Button("把大量素材分成幾部片…") { ProjectPanels.splitTrips(in: store) }
         Divider()
         Button("加入素材資料夾…") { ProjectPanels.addFolders(to: store) }
             .keyboardShortcut("i", modifiers: [.command, .shift])
@@ -98,6 +110,7 @@ struct StartView: View {
             } actions: {
                 Button("新專案…") { ProjectPanels.create(in: store) }.buttonStyle(.borderedProminent)
                 Button("開啟專案…") { ProjectPanels.open(in: store) }
+                Button("把大量素材分成幾部片…") { ProjectPanels.splitTrips(in: store) }
             }
         }
     }

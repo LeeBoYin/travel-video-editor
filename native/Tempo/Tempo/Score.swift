@@ -53,6 +53,11 @@ struct ScorePlan: Equatable {
     var tempo: Double?
     var length: Int { sections.last?.range.upperBound ?? 0 }
 
+    init(sections: [Section], tempo: Double?) {
+        self.sections = sections
+        self.tempo = tempo
+    }
+
     @MainActor init(_ group: Project.MusicGroup, in store: ProjectStore) {
         tempo = group.pace?.tempo
         let shots = store.catalog.shots.filter { $0.group == group.id }
@@ -153,18 +158,33 @@ struct ScoreView: View {
     @State private var choices = ScorePlan.Choices()
     @State private var copied = false
     @State private var importing = false
+    @State private var asking = false
+    @State private var trouble: String?
+    @AppStorage(Composer.enabledKey) private var offered = true
+    @AppStorage("scoreWay") private var way = Way.copy
+
+    private enum Way: String { case copy, draft, final }
 
     private var store: ProjectStore { reviewer.store }
 
     var body: some View {
         let group = store.project.musicGroups.first { $0.id == id }
         VStack(alignment: .leading, spacing: 14) {
-            Text("作曲說明").font(.title3.weight(.semibold))
+            Text(offered ? "AI 配樂與作曲說明" : "作曲說明").font(.title3.weight(.semibold))
             if let group {
                 let plan = ScorePlan(group, in: store)
                 let style = group.style ?? store.project.brief?.style ?? Project.Brief().style
                 let text = plan.text(style: style, choices)
-                Text("依「\(group.name)」目前的片序與長度整理。內容只在這台 Mac 產生，按「複製」後由你自己貼到作曲服務。")
+                if offered {
+                    Picker("做法", selection: $way) {
+                        Text("自己貼到作曲服務").tag(Way.copy)
+                        Text("ElevenLabs 草稿循環").tag(Way.draft)
+                        Text("ElevenLabs 正式配樂").tag(Way.final)
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+                }
+                Text(way == .draft && offered ? "片長還沒定時，先做 30～45 秒可以循環的樣曲，跟著節奏排片。"
+                     : "依「\(group.name)」目前的片序與長度整理。內容只在這台 Mac 產生，\(way == .copy || !offered ? "按「複製」後由你自己貼到作曲服務。" : "你同意後才會送出。")")
                     .foregroundStyle(.secondary)
                 TextField("曲風", text: Binding(get: { style }, set: { next in
                     store.edit("配樂曲風", gesture: "style \(id)") { project in
@@ -172,6 +192,14 @@ struct ScoreView: View {
                     }
                 }), axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(1...3)
+                if LocalModel.state == .ready {
+                    HStack(spacing: 8) {
+                        Button("用 Mac 內建 AI 建議曲風", systemImage: "wand.and.sparkles") { suggest(group) }.disabled(asking)
+                        if asking { ProgressView().controlSize(.small) }
+                        if let trouble { Text(trouble).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    .controlSize(.small)
+                }
                 sections(plan)
                 HStack(spacing: 14) {
                     Text("另外寫進去").foregroundStyle(.secondary)
@@ -180,22 +208,28 @@ struct ScoreView: View {
                     Toggle("活動類型", isOn: $choices.motion).disabled(!plan.sections.contains { $0.motion != nil })
                     Toggle("光線時段", isOn: $choices.light).disabled(!plan.sections.contains { $0.light != nil })
                 }
-                ScrollView { Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10) }
-                    .frame(height: 200)
-                    .background(Theme.card, in: .rect(cornerRadius: 7))
-                Text("不會寫入註記、精確位置與心率數值。").font(.caption).foregroundStyle(.secondary)
+                if offered, way != .copy {
+                    ComposeSection(reviewer: reviewer, group: group, plan: plan, style: style, choices: choices, finished: way == .final)
+                } else {
+                    ScrollView { Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10) }
+                        .frame(height: 200)
+                        .background(Theme.card, in: .rect(cornerRadius: 7))
+                    Text("不會寫入註記、精確位置與心率數值。").font(.caption).foregroundStyle(.secondary)
+                }
                 HStack {
                     Button("匯入做好的音檔…", systemImage: "square.and.arrow.down") { importing = true }
                         .help("取代這個群組目前的配樂，之前的可以換回來")
                     Spacer()
                     Button("關閉", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button(copied ? "已複製" : "複製", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text, forType: .string)
-                        copied = true
+                    if way == .copy || !offered {
+                        Button(copied ? "已複製" : "複製", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                            copied = true
+                        }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(plan.sections.isEmpty)
                     }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(plan.sections.isEmpty)
                 }
                 .onChange(of: text) { copied = false }
             } else {
@@ -207,6 +241,23 @@ struct ScoreView: View {
         .frame(width: 640)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
             if case .success(let url) = result { reviewer.sheet = .music(.score(id, url)) }
+        }
+    }
+
+    /// The answer goes into the field like something typed, so it can be edited and undone.
+    private func suggest(_ group: Project.MusicGroup) {
+        let feelings = (store.project.brief?.feelings ?? []).map(\.name), shots = store.summaries(of: group.chapters)
+        asking = true
+        trouble = nil
+        Task {
+            defer { asking = false }
+            guard let style = try? await LocalModel.style(feelings: feelings, shots: shots) else {
+                trouble = "這次沒有可用的建議，可以再試一次或自己寫。"
+                return
+            }
+            store.edit("建議曲風") { project in
+                if let index = project.musicGroups.firstIndex(where: { $0.id == id }) { project.musicGroups[index].style = style }
+            }
         }
     }
 

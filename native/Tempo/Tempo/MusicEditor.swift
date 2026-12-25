@@ -23,6 +23,7 @@ struct MusicEditor: View {
     @State private var player: AVAudioPlayer?
     @State private var playing: UUID?
     @State private var ready = false
+    @AppStorage(Composer.enabledKey) private var offersAI = true
 
     private var store: ProjectStore { reviewer.store }
     private var isNew: Bool { !store.project.musicGroups.contains { $0.id == group.id } }
@@ -45,7 +46,7 @@ struct MusicEditor: View {
             MusicChangePreview(before: store.project, after: after, group: group.id)
             HStack {
                 if !isNew { Button("移除配樂並解除群組") { ungroup() } }
-                Button("作曲說明…") {
+                Button(offersAI ? "AI 配樂與作曲說明…" : "作曲說明…") {
                     if isNew || after != store.project { apply() }
                     reviewer.sheet = .score(group.id)
                 }
@@ -90,12 +91,12 @@ struct MusicEditor: View {
         case .add(let id, let songs):
             group = project.musicGroups.first { $0.id == id } ?? group
             fresh = songs
-        case .score(let id, let song):
+        case .score(let id, let song, let loops):
             group = project.musicGroups.first { $0.id == id } ?? group
             // The earlier music can be brought back.
             if !group.tracks.isEmpty { group.draft = .init(tracks: group.tracks, rhythm: group.rhythm, loops: group.loops) }
             group.tracks = []
-            group.loops = nil
+            group.loops = loops ? true : nil
             fresh = [song]
         case .chapters(let ids, let songs):
             let before = project.shots

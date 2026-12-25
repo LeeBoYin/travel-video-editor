@@ -370,13 +370,13 @@ final class ProjectTests: XCTestCase {
         await store.add([folder])
         await store.flush()
 
-        let renamed = root.appending(path: "北海道.tempo")
+        let renamed = root.appending(path: "海邊.tempo")
         try manager.moveItem(at: package, to: renamed)
         let id = store.project.segments[0].id
         store.edit("留用") { $0.mark(id, as: .reject) }
         await store.flush()
         XCTAssertEqual(store.saveState, .saved)
-        XCTAssertEqual(store.name, "北海道")
+        XCTAssertEqual(store.name, "海邊")
         XCTAssertFalse(manager.fileExists(atPath: package.path))
         let saved = try Project(data: Data(contentsOf: renamed.appending(path: ProjectDisk.fileName)))
         XCTAssertEqual(saved, store.project)

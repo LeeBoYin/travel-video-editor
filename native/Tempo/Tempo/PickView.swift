@@ -58,6 +58,7 @@ struct PickView: View {
                 Text("已審 \(catalog.reviewed)／\(catalog.clips.count)")
                     .font(.caption).monospacedDigit().foregroundStyle(Theme.secondary)
                 KeptLength(store: reviewer.store)
+                if let analyzer = reviewer.store.analyzer { AnalysisStatus(analyzer: analyzer) }
                 Spacer(minLength: 0)
                 Image(systemName: "photo").font(.system(size: 9)).foregroundStyle(Theme.secondary)
                 if reviewer.layout == .grid {
@@ -223,6 +224,7 @@ struct ClipTile: View {
                 picture.aspectRatio(16 / 9, contentMode: .fit)
                 caption
             }
+            if film, clip.findings.state == .done { QualityRibbon(clip: clip) }
             if clip.isSplit { SourcePosition(clip: clip, used: reviewer.store.catalog.used[clip.segment.source] ?? []) }
         }
         .padding(5)
@@ -262,6 +264,9 @@ struct ClipTile: View {
         HStack(spacing: 6) {
             Text(clip.number).monospacedDigit()
             Text(clip.title).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.tail).help(clip.name)
+            if clip.findings.state == .failed {
+                Image(systemName: "eye.slash").foregroundStyle(Theme.secondary).help("這支沒有分析成功，不影響挑片")
+            }
             if clip.segment.note != nil { Image(systemName: "note.text").foregroundStyle(Theme.secondary) }
             Spacer(minLength: 0)
             let alike = reviewer.stacked(clip)
@@ -307,6 +312,7 @@ struct ClipTile: View {
                 }
             }
             .opacity(clip.mark == .reject ? 0.45 : 1)
+            .overlay(alignment: .topLeading) { if film { PartTags(clip: clip) } }
             .overlay { if reviewer.hover == target { SkimOverlay(reviewer: reviewer, film: film) } }
             .overlay(alignment: .bottomTrailing) { if reviewer.hover == target { quickButtons } }
             .overlay {
@@ -359,6 +365,80 @@ struct ClipTile: View {
         .padding(2)
         .background(.black.opacity(0.65), in: .rect(cornerRadius: 6))
         .padding(4)
+    }
+}
+
+/// How the picture holds up along the filmstrip: green is steady, grey is ordinary, red is burnt out or black.
+private struct QualityRibbon: View {
+    let clip: Catalog.Clip
+
+    var body: some View {
+        let parts = clip.findings.parts, start = clip.range?.start.seconds ?? 0, length = max(clip.range?.duration.seconds ?? 1, 0.001)
+        Canvas { context, size in
+            for part in parts {
+                let x = (part.start - start) / length * size.width, width = (part.end - part.start) / length * size.width
+                context.fill(Path(CGRect(x: x, y: 0, width: max(1, width - 1), height: size.height)),
+                             with: .color(part.harsh ? Theme.reject : part.steady ? Theme.keep.opacity(0.7) : Theme.secondary.opacity(0.35)))
+            }
+        }
+        .frame(height: 4)
+        .clipShape(.capsule)
+        .help(parts.contains(where: \.harsh) ? "紅色的地方可能過曝或太暗。只是提示，可能不準" : "綠色是畫面平穩的地方。只是提示，可能不準")
+        .accessibilityHidden(true)
+    }
+}
+
+/// Tags where they apply, on shots in which the picture changes.
+private struct PartTags: View {
+    let clip: Catalog.Clip
+
+    var body: some View {
+        let parts = clip.findings.parts
+        if clip.segment.tags == nil, parts.count > 1, let range = clip.range {
+            GeometryReader { geometry in
+                let scale = geometry.size.width / max(range.duration.seconds, 0.001)
+                ForEach(parts, id: \.start) { part in
+                    let width = (part.end - part.start) * scale
+                    if !part.tags.isEmpty, width > 34 {
+                        Text(part.tags.joined(separator: " "))
+                            .font(.system(size: 10)).lineLimit(1)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(.black.opacity(0.55), in: .rect(cornerRadius: 3))
+                            .frame(maxWidth: width - 6, alignment: .leading)
+                            .offset(x: (part.start - range.start.seconds) * scale + 3, y: 3)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// How far the background analysis is. Picking never waits for it.
+private struct AnalysisStatus: View {
+    @Bindable var analyzer: Analyzer
+
+    var body: some View {
+        let step = analyzer.step, failed = analyzer.failed.count, note = LocalModel.state.note
+        if step != nil || failed > 0 {
+            Menu {
+                if let step {
+                    Text("\(step.name)　\(analyzer.done)／\(analyzer.total)")
+                    Button(analyzer.paused ? "繼續分析" : "暫停分析") { analyzer.paused.toggle() }
+                }
+                if failed > 0 { Button("重試沒有成功的 \(failed) 支") { analyzer.retry() } }
+                if let note { Text(note) }
+            } label: {
+                if let step {
+                    Text(analyzer.paused ? "分析已暫停" : "\(step.name) \(analyzer.done)／\(analyzer.total)").monospacedDigit()
+                } else {
+                    Text("\(failed) 支沒有分析")
+                }
+            }
+            .menuStyle(.button).buttonStyle(.plain).fixedSize()
+            .font(.caption).foregroundStyle(Theme.secondary)
+            .help("背景分析，不影響挑片")
+        }
     }
 }
 
@@ -530,7 +610,12 @@ private struct PreviewPane: View {
                 Text(clip.number).font(.headline).monospacedDigit()
                 Text(clip.title).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.tail).help(clip.name)
                 ForEach(clip.tags.prefix(4), id: \.self) { tag in
-                    Text(tag).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(Theme.raised, in: .capsule)
+                    let own = clip.segment.tags != nil
+                    Text(tag).font(.caption).padding(.horizontal, 6).padding(.vertical, 2)
+                        .foregroundStyle(own ? Theme.text : Theme.secondary)
+                        .background(own ? Theme.raised : .clear, in: .capsule)
+                        .overlay { if !own { Capsule().strokeBorder(Theme.raised) } }
+                        .help(own ? "你加的標籤" : "自動標籤，可能不準。按 N 可以修改")
                 }
                 Button("標題與註記", systemImage: "square.and.pencil") { reviewer.sheet = .note(clip.id) }
                     .labelStyle(.iconOnly).buttonStyle(.plain).help("標題、標籤與註記　N")
@@ -605,6 +690,7 @@ struct Stage: View {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
         }
+        .modifier(Magnified())
         .overlay(alignment: .bottom) {
             if let notice = reviewer.notice {
                 Text(notice)
@@ -661,6 +747,59 @@ struct Stage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Two fingers bring details closer while checking. The film's framing stays as it is.
+private struct Magnified: ViewModifier {
+    @State private var zoom = 1.0
+    @State private var pinched: Double?
+    /// How far the middle is moved, in shares of the visible area.
+    @State private var shift = CGSize.zero
+    @State private var dragged: CGSize?
+
+    func body(content: Content) -> some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            content
+                .frame(width: size.width * zoom, height: size.height * zoom)
+                .offset(x: (shift.width - (zoom - 1) / 2) * size.width, y: (shift.height - (zoom - 1) / 2) * size.height)
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
+                .clipped()
+                .contentShape(.rect)
+                .simultaneousGesture(MagnifyGesture()
+                    .onChanged { pinch in
+                        let start = pinched ?? zoom
+                        pinched = start
+                        zoom = min(max(start * pinch.magnification, 1), 8)
+                        shift = kept(shift)
+                    }
+                    .onEnded { _ in pinched = nil })
+                .gesture(DragGesture(minimumDistance: 2)
+                    .onChanged { drag in
+                        let start = dragged ?? shift
+                        dragged = start
+                        shift = kept(CGSize(width: start.width + drag.translation.width / max(size.width, 1),
+                                            height: start.height + drag.translation.height / max(size.height, 1)))
+                    }
+                    .onEnded { _ in dragged = nil }, isEnabled: zoom > 1)
+        }
+        .overlay(alignment: .topTrailing) {
+            if zoom > 1 {
+                Button("\(zoom, specifier: "%.1f")× 還原") {
+                    zoom = 1
+                    shift = .zero
+                }
+                .controlSize(.small).monospacedDigit().padding(8)
+                .help("只放大檢查，不改成片構圖")
+            }
+        }
+    }
+
+    /// The picture never leaves an empty edge.
+    private func kept(_ shift: CGSize) -> CGSize {
+        let most = (zoom - 1) / 2
+        return CGSize(width: min(max(shift.width, -most), most), height: min(max(shift.height, -most), most))
     }
 }
 

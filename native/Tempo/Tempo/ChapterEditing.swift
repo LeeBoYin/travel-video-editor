@@ -291,6 +291,7 @@ struct ChapterMenu: View {
                 project.chapters[index].titleCard = on ? .init(detail: store.titleDetail(of: chapter.id), font: project.captionFont ?? .sans) : nil
             }
         }))
+        if LocalModel.state == .ready { Button("建議名稱…") { reviewer.sheet = .names(chapter.id) }.disabled(chapter.cards.isEmpty) }
         Divider()
         Button("在前面加入章節") { reviewer.addChapter(at: .before(chapter.id)) }
         if project.chapterOrder.first != chapter.id {

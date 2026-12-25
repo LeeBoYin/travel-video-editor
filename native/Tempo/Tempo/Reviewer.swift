@@ -49,14 +49,14 @@ final class Reviewer {
 
     /// Panels over the window, one at a time.
     enum Sheet: Identifiable, Hashable {
-        case brief, footage, note(UUID), photos(Slot), music(MusicTarget), score(UUID)
+        case brief, footage, note(UUID), photos(Slot), music(MusicTarget), score(UUID), names(UUID)
         var id: Self { self }
     }
 
     enum MusicTarget: Hashable {
         case group(UUID), chapters([UUID], songs: [URL]), add(UUID, [URL])
         /// Music made for the film takes the place of what was there.
-        case score(UUID, URL)
+        case score(UUID, URL, loops: Bool = false)
     }
 
     /// What the library shows besides the mark.
@@ -89,6 +89,7 @@ final class Reviewer {
     let store: ProjectStore
     let monitor = Monitor()
     let film: Film
+    let composer = Composer()
 
     private(set) var filter = Filter.unreviewed
     private(set) var narrowing = Narrowing()

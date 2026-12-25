@@ -46,6 +46,8 @@ final class ProjectStore {
     /// Called after undo or redo with the state before and after.
     @ObservationIgnored var didRestore: ((Project, Project) -> Void)?
 
+    /// Nil leaves the footage unanalysed, as in tests.
+    let analyzer: Analyzer?
     @ObservationIgnored private let bookmarks: Bookmarks
     @ObservationIgnored private let makeDisk: @Sendable (URL) -> ProjectDisk
     @ObservationIgnored private var disk: ProjectDisk?
@@ -62,14 +64,29 @@ final class ProjectStore {
     /// Photos, songs and recordings outside the folders, readable while the project is open. Nil was looked for and not found.
     @ObservationIgnored private var grants: [UUID: MediaFolderAccess?] = [:]
 
-    init(bookmarks: Bookmarks = .init(),
+    init(bookmarks: Bookmarks = .init(), analyzer: Analyzer? = nil,
          makeDisk: @escaping @Sendable (URL) -> ProjectDisk = { ProjectDisk(package: $0) }) {
         self.bookmarks = bookmarks
         self.makeDisk = makeDisk
+        self.analyzer = analyzer
+        analyzer?.changed = { [weak self] in self?.derive() }
+    }
+
+    /// Hands the readable footage to the background, earliest first.
+    private func analyze() {
+        guard let analyzer else { return }
+        let place = Dictionary(files.map { ($0.location, $0) }) { first, _ in first }, clock = clock
+        let sources = project.sources.filter { $0.playable != nil }.sorted { $0.isEarlier(than: $1) }
+        analyzer.update(sources.compactMap { source in
+            place[source.location].map { file in
+                .init(source: source.id, file: file, sport: source.time.flatMap(clock.ride)?.sport)
+            }
+        }, times: Dictionary(uniqueKeysWithValues: sources.compactMap { source in source.time.map { (source.id, $0) } }))
     }
 
     private func derive() {
-        catalog = Catalog(project, files: files, tracks: tracks, previous: catalog) { url(of: $0) }
+        catalog = Catalog(project, files: files, tracks: tracks, previous: catalog,
+                          insights: analyzer?.insights ?? [:], failed: analyzer?.failed ?? [], stacks: analyzer?.stacks ?? [:]) { url(of: $0) }
         let next = makeSoundtrack()
         if next != soundtrack { soundtrack = next }
     }
@@ -100,6 +117,15 @@ final class ProjectStore {
     var name: String? { url?.deletingPathExtension().lastPathComponent }
 
     var missingFolders: [Project.Folder] { project.folders.filter { links[$0.id] == nil } }
+
+    /// A large import being divided into films.
+    var splitter: TripSplitter?
+
+    func splitTrips(in urls: [URL]) {
+        let splitter = TripSplitter(bookmarks: bookmarks, makeDisk: makeDisk)
+        self.splitter = splitter
+        Task { await splitter.read(urls) }
+    }
 
     // MARK: Opening
 
@@ -160,6 +186,7 @@ final class ProjectStore {
         grants = [:]
         photos = []
         photoReading?.cancel()
+        analyzer?.stop()
         tracks = [:]
         files = []
         project = Project()
@@ -239,7 +266,7 @@ final class ProjectStore {
         return found
     }
 
-    nonisolated private static func read(_ files: [(UUID, URL)]) async -> [UUID: ActivityTrack] {
+    nonisolated static func read(_ files: [(UUID, URL)]) async -> [UUID: ActivityTrack] {
         await withTaskGroup(of: (UUID, ActivityTrack?).self) { group in
             for (id, url) in files {
                 group.addTask {
@@ -328,7 +355,7 @@ final class ProjectStore {
         if !failed.isEmpty { problem = "讀不到這些活動記錄：\(failed.joined(separator: "、"))。檔案可能不完整，或沒有時間資料。" }
     }
 
-    private static func describe(_ track: ActivityTrack, id: UUID, name: String) -> Project.Activity {
+    static func describe(_ track: ActivityTrack, id: UUID, name: String) -> Project.Activity {
         .init(id: id, name: name, sport: track.sport, start: Date(timeIntervalSince1970: track.start),
               end: Date(timeIntervalSince1970: track.end), zone: track.zone)
     }
@@ -451,6 +478,7 @@ final class ProjectStore {
     func remove(_ folder: Project.Folder) {
         edit("移除素材資料夾") { $0.remove(folder: folder.id) }
         photos.removeAll { $0.location.folder == folder.id }
+        analyze()
     }
 
     /// Uses only some videos of a folder, or all of them again. Videos already on the storyboard stay.
@@ -502,6 +530,7 @@ final class ProjectStore {
                     scheduleSave()
                 }
             }
+            analyze()
         }
     }
 
@@ -578,6 +607,7 @@ final class ProjectStore {
                 store.project = restored
                 store.scheduleSave()
                 store.didRestore?(replaced, restored)
+                if replaced.sources.map(\.id) != restored.sources.map(\.id) { store.analyze() }
             }
         }
         undoManager.setActionName(name)
@@ -600,6 +630,11 @@ final class ProjectStore {
     /// Describes a file the user picked, with permission to open it again later.
     func track(for url: URL) -> Project.Track {
         var track = Project.Track(name: url.lastPathComponent)
+        // Music made for this film lies in the project itself.
+        if let own = self.url?.appending(path: "Music"), url.deletingLastPathComponent().standardizedFileURL.path == own.standardizedFileURL.path {
+            track.file = url.lastPathComponent
+            return track
+        }
         if let folder = folder(containing: url), let root = links[folder.id]?.url,
            let path = MediaFolder.relativePath(of: url, in: root) {
             track.location = .init(folder: folder.id, path: path)

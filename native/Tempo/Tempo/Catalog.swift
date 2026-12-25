@@ -22,15 +22,52 @@ struct Catalog {
         let folder: UUID
         let camera: String?
         let portrait: Bool
+        let findings: Findings
         /// One-based position on the storyboard.
         let position: Int?
 
         var id: UUID { segment.id }
         var mark: Project.Mark { segment.mark }
         /// The user's own, or what analysis found.
-        var tags: [String] { segment.tags ?? [] }
-        /// What the user calls it, or when and where it was filmed.
-        var title: String { segment.title ?? context?.name ?? name }
+        var tags: [String] { segment.tags ?? findings.tags }
+        /// What the user calls it, or a draft with when and where it was filmed.
+        var title: String {
+            if let title = segment.title { return title }
+            let known = [findings.title, context?.name].compactMap(\.self)
+            return known.isEmpty ? name : known.joined(separator: " · ")
+        }
+    }
+
+    /// Suggestions from looking at the footage. Shown, never acted on.
+    struct Findings: Equatable {
+        enum State { case waiting, done, failed }
+        var state = State.waiting
+        var tags: [String] = []
+        /// Stretches of the video inside this clip, in seconds of the video.
+        var parts: [Insight.Part] = []
+        var title: String?
+        var summary: String?
+
+        init(_ insight: Insight? = nil, failed: Bool = false, in range: CMTimeRange? = nil, whole: Bool = true, sport: String? = nil) {
+            state = failed ? .failed : insight?.stage == .full ? .done : .waiting
+            guard let insight, let range else { return }
+            let (start, end) = (range.start.seconds, range.end.seconds)
+            // Roads and sky pass for water when filmed from a bike.
+            func usable(_ tags: [String]) -> [String] { sport == "cycling" ? tags.filter { $0 != "水" } : tags }
+            tags = usable(insight.tags(from: start, to: end))
+            parts = insight.parts.filter { $0.end > start && $0.start < end }.map { part in
+                var part = part
+                part.start = max(part.start, start)
+                part.end = min(part.end, end)
+                part.tags = usable(part.tags)
+                return part
+            }
+            // The model saw the middle of the whole video, which a piece of it may not hold.
+            if whole {
+                title = insight.title
+                summary = insight.summary
+            }
+        }
     }
 
     /// One picture of the finished film, with the frames it takes. Shots whose file is missing are left out.
@@ -68,6 +105,7 @@ struct Catalog {
 
     /// `photo` finds the file of a photo on this Mac.
     init(_ project: Project, files: [MediaFile], tracks: [UUID: ActivityTrack] = [:], previous: Catalog? = nil,
+         insights: [UUID: Insight] = [:], failed: Set<UUID> = [], stacks: [UUID: UUID] = [:],
          photo: (Project.Photo) -> URL? = { _ in nil }) {
         shots = project.shots
         shotIndex = Dictionary(uniqueKeysWithValues: shots.enumerated().map { ($1.card, $0) })
@@ -106,9 +144,13 @@ struct Catalog {
                                   chapter: project.chapters.count > 1 ? time.flatMap(project.chapterIndex(at:)).map { project.chapters[$0].id } : nil,
                                   folder: source.location.folder, camera: source.info?.camera,
                                   portrait: source.info?.portrait == true,
+                                  findings: Findings(insights[source.id], failed: failed.contains(source.id),
+                                                     in: segment.range?.timeRange ?? footage, whole: ordered.count == 1,
+                                                     sport: contexts[segment.id]?.sport),
                                   position: position[segment.id]))
             }
         }
+        for clip in clips where !clip.isSplit { if let stack = stacks[clip.segment.source] { stackOf[clip.id] = stack } }
         clipIndex = Dictionary(uniqueKeysWithValues: clips.enumerated().map { ($1.id, $0) })
         counts = Dictionary(clips.map { ($0.mark, 1) }, uniquingKeysWith: +)
         makeFilm(project, photo)

@@ -14,12 +14,13 @@ struct TempoApp: App {
         .commands {
             CommandGroup(replacing: .newItem) { ProjectCommands(store: delegate.store) }
         }
+        Settings { SettingsView(composer: delegate.reviewer.composer).preferredColorScheme(.dark) }
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let store = ProjectStore()
+    let store = ProjectStore(analyzer: Analyzer())
     private(set) lazy var reviewer = Reviewer(store: store)
 
     func application(_ application: NSApplication, open urls: [URL]) {

@@ -22,6 +22,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if export.status != .idle { ExportStatusView(export: export) }
+            if reviewer.composer.state != .idle { ComposerStatusView(reviewer: reviewer) }
         }
         .navigationTitle(store.name ?? "Tempo")
         .toolbar { toolbar }
@@ -41,9 +42,13 @@ struct ContentView: View {
                 case .photos(let slot): PhotoPicker(reviewer: reviewer, slot: slot)
                 case .music(let target): MusicEditor(reviewer: reviewer, target: target)
                 case .score(let group): ScoreView(reviewer: reviewer, id: group)
+                case .names(let chapter): ChapterNames(store: store, id: chapter)
                 }
             }
             .background(Theme.panel)
+        }
+        .sheet(item: Binding(get: { store.splitter }, set: { store.splitter = $0 })) { splitter in
+            TripSplitView(splitter: splitter) { url in Task { await store.open(url) } }.background(Theme.panel)
         }
         .sheet(item: $checking) { check in
             ExportCheckView(check: check) { save() }
@@ -54,7 +59,10 @@ struct ContentView: View {
             reviewer.sheet = .brief
         }
         .onChange(of: undoManager, initial: true) { store.undoManager = undoManager }
-        .task { await store.reopenLast() }
+        .task {
+            store.analyzer?.busy = { [film = reviewer.film, export] in film.playing || export.isRunning }
+            await store.reopenLast()
+        }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {

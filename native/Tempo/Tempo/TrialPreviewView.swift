@@ -69,11 +69,13 @@ struct TrialClipCard: View {
 struct TrialPreviewView: View {
     let folder: URL
     let selection: TrialSelection
-    @Binding var trim: SlipTrim?
+    let trim: SlipTrim?
     let sequence: [MediaFile]
     let trims: [URL: SlipTrim]
     @Binding var soundtrack: Soundtrack
     @Binding var effects: RenderPlan.Effects
+    let setTrim: (SlipTrim) -> Void
+    let endTrim: () -> Void
     @State private var showingCut = false
     @State private var editing = false
 
@@ -98,20 +100,18 @@ struct TrialPreviewView: View {
                         Text("交叉淡化每側需 \(need) 格 · 前餘 \(current.startFrame) 格，後餘 \(current.maxStartFrame - current.startFrame) 格")
                             .font(.caption)
                     }
-                    SlipEditor(folder: folder, file: selection.file.url, trim: current) {
-                        trim = $0
-                    }
+                    SlipEditor(folder: folder, file: selection.file.url, trim: current, save: setTrim, end: endTrim)
                     Button("回到原檔預覽") { editing = false }
                 } else {
                     HStack {
                         Button(trim == nil ? "固定長度裁切" : "繼續裁切") {
-                            if trim == nil { trim = proposedTrim }
-                            editing = trim != nil
+                            if trim == nil { reframe() }
+                            editing = true
                         }
                         .disabled(trim == nil && proposedTrim == nil)
                         if trim != nil {
                             Button("從目前位置重新取景") {
-                                trim = proposedTrim
+                                reframe()
                                 editing = true
                             }
                             .disabled(proposedTrim == nil)
@@ -139,6 +139,12 @@ struct TrialPreviewView: View {
             preview.settle(at: selection.fraction)
         }
         .onDisappear { preview.close() }
+    }
+
+    private func reframe() {
+        guard let proposedTrim else { return }
+        setTrim(proposedTrim)
+        endTrim()
     }
 
     private var proposedTrim: SlipTrim? {
@@ -215,6 +221,9 @@ private struct SlipEditor: View {
     let file: URL
     let trim: SlipTrim
     let save: (SlipTrim) -> Void
+    /// Closes the undo step of the current drag or scroll.
+    let end: () -> Void
+    @State private var wheelEnd: Task<Void, Never>?
     @State private var head = SourcePreview(surface: .preview)
     @State private var tail = SourcePreview(surface: .preview)
     @State private var grabOffset: CGFloat?
@@ -257,6 +266,11 @@ private struct SlipEditor: View {
                 WheelInput { delta in
                     focused = true
                     move(trim.startFrame + delta, moving: true)
+                    wheelEnd?.cancel()
+                    wheelEnd = Task {
+                        try? await Task.sleep(for: .milliseconds(300))
+                        if !Task.isCancelled { end() }
+                    }
                 }
             }
             .contentShape(Rectangle())
@@ -290,7 +304,12 @@ private struct SlipEditor: View {
             head.select(reader, at: fraction(trim.startFrame))
             tail.select(reader, at: fraction(trim.startFrame + trim.frameCount - 1))
         }
-        .onDisappear { head.close(); tail.close() }
+        .onChange(of: trim.sourceRange) {
+            // Undo and redo change the trim from outside the editor.
+            head.settle(at: fraction(trim.startFrame))
+            tail.settle(at: fraction(trim.startFrame + trim.frameCount - 1))
+        }
+        .onDisappear { head.close(); tail.close(); end() }
         Text("拖曳或滾動取景框 · ← → 移動 0.5 秒 · Shift + ← → 微調 0.1 秒")
             .foregroundStyle(.secondary)
             .font(.callout)
@@ -330,6 +349,7 @@ private struct SlipEditor: View {
             head.move(to: first)
             tail.move(to: last)
         } else {
+            end()
             head.settle(at: first)
             tail.settle(at: last)
         }

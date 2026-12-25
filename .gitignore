@@ -25,7 +25,7 @@ logs/
 *.GPX
 *.fit
 *.FIT
-tempo-project.json
+tempo-project*.json
 .env
 .env.*
 !.env.example

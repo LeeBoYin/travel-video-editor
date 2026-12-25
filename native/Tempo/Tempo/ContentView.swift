@@ -11,22 +11,38 @@ struct ContentView: View {
         case timeline
     }
 
+    let store: ProjectStore
+    @Environment(\.undoManager) private var undoManager
     @State private var effects = RenderPlan.Effects()
-    @State private var soundtrack = Soundtrack()
+    /// Mix settings under test. The song itself belongs to the project.
+    @State private var mix = Soundtrack()
     @State private var mode = Mode.comparison
-    @State private var trims: [URL: SlipTrim] = [:]
     @State private var trialSelection: TrialSelection?
     @State private var export = ExportController()
 
     @State private var showingImporter = false
-    @State private var folder: URL?
-    @State private var folderRevision = 0
-    @State private var files: [MediaFile] = []
     @State private var selection: Set<MediaFile> = []
-    @State private var folderError: String?
-    @State private var scanning = false
+    @State private var importError: String?
+
+    private var soundtrack: Binding<Soundtrack> {
+        Binding {
+            var value = mix
+            value.url = store.songURL
+            return value
+        } set: { value in
+            if value.url != store.songURL { store.setSong(value.url) }
+            mix = value
+        }
+    }
 
     var body: some View {
+        let folder = store.folder
+        let files = store.files
+        let framed = store.project.trims
+        let trims = Dictionary(uniqueKeysWithValues: files.compactMap { file in
+            framed[file.relativePath].map { (file.url, $0) }
+        })
+        let soundtrack = self.soundtrack
         let selectedFiles = files.filter(selection.contains)
         NavigationSplitView {
             Group {
@@ -36,7 +52,7 @@ struct ContentView: View {
                             trialSelection = TrialSelection(file: file, fraction: $0)
                         }
                     }
-                    .id(folderRevision)
+                    .id(folder)
                 } else {
                     List(files, selection: $selection) { file in
                         Text(file.relativePath)
@@ -48,11 +64,11 @@ struct ContentView: View {
                 }
             }
             .overlay {
-                if scanning {
+                if store.opening {
                     ProgressView("正在讀取素材資料夾")
-                } else if let folderError {
-                    ContentUnavailableView("無法讀取資料夾", systemImage: "exclamationmark.triangle",
-                                           description: Text(folderError))
+                } else if let error = store.error ?? importError {
+                    ContentUnavailableView("無法開啟專案", systemImage: "exclamationmark.triangle",
+                                           description: Text(error))
                 } else if folder != nil && files.isEmpty {
                     ContentUnavailableView("沒有影片", systemImage: "film",
                                            description: Text("支援 MOV、MP4"))
@@ -62,11 +78,16 @@ struct ContentView: View {
         } detail: {
             if mode == .editTrial, let folder, let trialSelection {
                 let sequence = selection.contains(trialSelection.file) ? selectedFiles : files
-                TrialPreviewView(folder: folder, selection: trialSelection, trim: $trims[trialSelection.file.url],
-                                 sequence: sequence, trims: trims, soundtrack: $soundtrack, effects: $effects)
+                TrialPreviewView(folder: folder, selection: trialSelection, trim: trims[trialSelection.file.url],
+                                 sequence: sequence, trims: trims, soundtrack: soundtrack, effects: $effects,
+                                 setTrim: { trim in
+                                     store.edit("調整取景", gesture: trialSelection.file.relativePath) {
+                                         $0.setTrim(trim, for: trialSelection.file.relativePath)
+                                     }
+                                 }, endTrim: store.endGesture)
                     .id(trialSelection.file)
             } else if mode == .timeline, let folder, !selectedFiles.isEmpty {
-                TimelineView(folder: folder, files: selectedFiles, trims: trims, soundtrack: $soundtrack,
+                TimelineView(folder: folder, files: selectedFiles, trims: trims, soundtrack: soundtrack,
                              effects: $effects, export: export)
                     .id(ComparisonView.Request(folder: folder, files: selectedFiles))
             } else if mode == .comparison, let folder, !selectedFiles.isEmpty {
@@ -94,45 +115,31 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
 
+            // A toolbar item that starts out empty never appears, so the condition stays out here.
+            if store.isReady { SaveStatusView(store: store) }
             Button("開啟資料夾", systemImage: "folder") { showingImporter = true }
                 .keyboardShortcut("o")
         }
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.folder]) { result in
             switch result {
             case let .success(url):
-                selection = []
-                trims.removeAll()
-                effects = RenderPlan.Effects()
-                soundtrack = Soundtrack()
-                trialSelection = nil
-                files = []
-                folder = url
-                folderRevision += 1
+                importError = nil
+                Task { await store.open(url) }
             case let .failure(error):
-                folderError = error.localizedDescription
+                importError = error.localizedDescription
             }
         }
-        .task(id: folderRevision) {
-            guard let folder else { return }
-            selection = []
-            files = []
-            folderError = nil
-            scanning = true
-            do {
-                let scan = Task.detached { try MediaFolder.files(in: folder) }
-                let listing = try await withTaskCancellationHandler {
-                    try await scan.value
-                } onCancel: {
-                    scan.cancel()
-                }
-                try Task.checkCancellation()
-                files = listing
-                scanning = false
-            } catch where !Task.isCancelled {
-                folderError = error.localizedDescription
-                scanning = false
-            } catch {}
+        .sheet(item: Binding(get: { store.recovery }, set: { _ in })) { recovery in
+            RecoveryView(recovery: recovery, store: store)
         }
+        .onChange(of: store.folder) {
+            selection = []
+            effects = RenderPlan.Effects()
+            mix = Soundtrack()
+            trialSelection = nil
+        }
+        .onChange(of: undoManager, initial: true) { store.undoManager = undoManager }
+        .task { await store.reopenLast() }
     }
 }
 
@@ -206,6 +213,72 @@ final class ExportController {
     func dismiss() {
         guard !isRunning else { return }
         status = .idle
+    }
+}
+
+private struct SaveStatusView: View {
+    let store: ProjectStore
+
+    var body: some View {
+        Group {
+            switch store.saveState {
+            case .saved:
+                Label("已儲存", systemImage: "checkmark").foregroundStyle(.secondary)
+            case .pending:
+                Label("儲存中…", systemImage: "ellipsis").foregroundStyle(.secondary)
+            case .failed(let message):
+                Menu {
+                    Text(message)
+                    Button("再試一次") { Task { await store.flush() } }
+                    Button("放棄修改，重新載入檔案", role: .destructive) { Task { await store.reload() } }
+                } label: {
+                    Label("未儲存", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .help(message)
+            }
+        }
+        .labelStyle(.titleAndIcon)
+        .padding(.horizontal, 8)
+    }
+}
+
+private struct RecoveryView: View {
+    let recovery: ProjectStore.Recovery
+    let store: ProjectStore
+    @State private var chosen: ProjectDisk.Candidate.ID?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("選擇要還原的版本", systemImage: "clock.arrow.circlepath").font(.headline)
+            Text(recovery.reason + "原本的專案檔會改名保留，素材不受影響。").foregroundStyle(.secondary)
+            if recovery.candidates.isEmpty {
+                Text("沒有可用的備份。")
+            } else {
+                List(recovery.candidates, selection: $chosen) { candidate in
+                    HStack {
+                        Text(candidate.date, format: .dateTime.year().month().day().hour().minute().second())
+                        Spacer()
+                        Text("留用 \(candidate.project.cards.count) 段").foregroundStyle(.secondary)
+                    }
+                    .monospacedDigit()
+                }
+                .frame(height: 180)
+            }
+            HStack {
+                Button("建立新專案", role: .destructive) { Task { await store.recover(with: nil) } }
+                Spacer()
+                Button("還原") {
+                    guard let candidate = recovery.candidates.first(where: { $0.id == chosen }) else { return }
+                    Task { await store.recover(with: candidate) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(chosen == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .interactiveDismissDisabled()
+        .onAppear { chosen = recovery.candidates.first?.id }
     }
 }
 

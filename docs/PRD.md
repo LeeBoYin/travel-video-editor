@@ -23,7 +23,7 @@
 
 | 項目 | 規格定義 |
 | :--- | :--- |
-| **執行環境** | 僅支援 Apple Silicon Mac。使用 Swift 開發原生 macOS App。最低機型、記憶體與 macOS 版本待實機驗證 |
+| **執行環境** | 僅支援 Apple Silicon Mac。使用 Swift 開發原生 macOS App。最低 macOS 27。最低機型與記憶體待實機驗證 |
 | **資料儲存** | **100% 純本機**（零雲端空間）；混合儲存：專案檔存於本機素材資料夾、縮圖/代理快取存於本機 Caches 目錄 |
 | **素材輸入** | **影片**：支援 **`.MP4` 與 `.MOV`**（iPhone、DJI Osmo Pocket 4 Pro / Action 5 Pro、Insta360、富士 `DSCF*.MOV`、Android），最高 **4K 60fps（達 130 Mbps）**，混含 8-bit/10-bit SDR、10-bit HDR-HLG 與 Dolby Vision（HLG 基礎層）<br>**靜態照片**：Phase 1 支援 **`.JPG` / `.PNG` / `.WEBP`**（含 EXIF 時間與 GPS 解析），提供**三種呈現風格**（滿版微幅 Ken Burns、黑底畫廊完整定格、文青白邊相紙框）並支援**簡短 Caption**；Phase 2 補齊 iPhone **`.HEIC`**原生解碼與自訂焦點；D-Log / F-Log 搭配 `.cube` LUT 列入 Phase 2 |
 | **原生代理配對** | 自動辨識並配對 DJI **`.LRF`** 與 Insta360 **`.LRV`** 720p 檔（不重複匯入，確認對齊後可作為備用預覽來源） |
@@ -428,186 +428,51 @@ flowchart LR
 
 ### 5.1 時間、節奏與專案資料
 
-- **來源時間**：依原始 PTS 與 timebase 定位，VFR 不用名義幀率推算。範例 `fps` 是分子／分母，專案預設 60/1，來源可為 60000/1001。影片卡的 `trimStartPts` 以該素材時間基準表示，代理需對回原檔。
+- **來源時間**：依原始 PTS 與 timebase 定位，VFR 不用名義幀率推算。範例 `fps` 是分子／分母，專案預設 60/1，來源可為 60000/1001。影片卡的取景起點存成 `[分子, 分母]` 的播放時間，代理需對回原檔。
+- **節拍**：以 Apple MusicUnderstanding（macOS 27）偵測到的每一拍與小節起點為準，不只存一個 BPM，因為部分歌曲速度會浮動。手動設定 BPM、Tap Tempo 或偵測失敗時，才用等距格線。
 - **音樂時間**：`sourceBpm` 保留偵測值。Tap Tempo 與半倍／倍速校正寫入 `correctedBpm`，清除校正則回到原值。`grid.effectiveBpm = (correctedBpm ?? sourceBpm) × playbackRate`，只推導、不重複存檔。`beatOffsetSec` 是裁切與變速後第一拍相對配樂群組起點的偏移。正式曲對齊目標來自保存的草稿節奏，不回寫格線。
 - **成片時間**：`*Sec` 用十進位字串精確保存秒數，BPM 與倍率按十進位值解析，內部用有理數。從配樂群組起點、第一拍偏移與累計拍數推導各邊界，同組換章不重置拍點，另外累計 Free、待對拍與未解短片段的實際時長。Auto-Fit 先扣除 Free，再分配剩餘時長。禁止累加 UI 顯示值。
 - **輸出時間**：對每個絕對邊界取最近輸出影格，正好半幀時取較晚一幀。相鄰邊界相減取得片長，區間含起點、不含終點。音訊依同一時間原點對齊取樣，不逐片累加捨入誤差。
-- **資料歸屬**：一支來源檔只屬於一個 `topicId`，可透過同主題的不同子素材供多張卡引用。`activityTracks` 記錄活動來源與裝置品牌，`gps.source` 表示定位方式。保留草案 `schemaVersion: 3`。開啟時先驗證版本與引用，舊版逐版遷移並保留原檔，未知新版禁止覆寫。
+- **資料歸屬**：一支來源檔只屬於一個 `topicId`，可透過同主題的不同子素材供多張卡引用。`activityTracks` 記錄活動來源與裝置品牌，`gps.source` 表示定位方式。格式版本見 §5.2。開啟時先驗證版本與引用，舊版逐版遷移並保留原檔，未知新版禁止覆寫。
 
-**分割後的產品語意**　需要能分辨原檔、可獨立審核的子素材和故事板取用。保存分割位置、標記、取景、片序與自動／手排狀態、節奏來源、待對拍／Free／待調整意圖及確認過的變速。重開、復原及重新連結原檔後不得丟失引用或依顯示序號錯接。具體欄位、識別碼與遷移策略待架構確認。
+**分割後的產品語意**　需要能分辨原檔、可獨立審核的子素材和故事板取用。保存分割位置、標記、取景、片序與自動／手排狀態、節奏來源、待對拍／Free／待調整意圖及確認過的變速。重開、復原及重新連結原檔後不得丟失引用或依顯示序號錯接。欄位見 §5.2 暫定格式。
 
-**編排歸屬（產品語意）**　入板片段各自歸一章，章節可不屬於配樂群組。需重現章序、組序、獨立章節穿插位置、節奏意圖、空章、空群組及單段／整章的僅原音設定。隱含章節是未分章時的行為描述，是否寫入實體紀錄、引用與遷移策略待架構確認。
+**編排歸屬（產品語意）**　入板片段各自歸一章，章節可不屬於配樂群組。需重現章序、組序、獨立章節穿插位置、節奏意圖、空章、空群組及單段／整章的僅原音設定。隱含章節是未分章時的行為描述，v4 暫定寫入一筆沒有標題的章節。
 
-### 5.2 專案檔範例
+### 5.2 M1-Core 格式 v4（暫定）
 
-> 下例保留原有 v3 草案。舊例把 audio 和 grid 放在 chapters 裡，無法表達多章共用配樂群組或獨立章節等完整關係。不可據此推定產品仍是一歌一章。本輪不更改 schema。
+> **暫定**：2026-12-25 起先用來實作 M1-Core，尚未經使用者正式核准，定案前可改。取代先前無法表達多章共用配樂群組的 v3 草案；v3 從未寫入使用者資料，因此不做遷移，開啟時提示不支援。實作見 `native/Tempo/Tempo/Project.swift`。
 
-存放在素材根資料夾內，採純文字 JSON 與相對路徑索引：
+存放在素材根資料夾內，採純文字 JSON 與相對路徑。`tempo-project.previous.json` 是上一份有效版本。
+
+| 區塊 | 內容 | 為什麼 |
+|---|---|---|
+| `sources` | 原檔的相對路徑、檔案大小、可播放區間 | 檔案搬移後可用檔名與大小找回。找到不只一個時不猜 |
+| `segments` | 可獨立審核的子素材：來源、區間、標記。沒有區間代表整支 | 分割只新增子素材，不改原檔 |
+| `cards` | 故事板取用：子素材、起點、長度、待對拍、音量、靜音 | 取用範圍可越過分割線，兩者分開存 |
+| `chapters` | 卡片順序，與自動／手排狀態 | 未分章時也有一個隱含章節，日後加章節不用改格式 |
+| `musicGroups` | 一組配樂涵蓋的相連章節，與依序播放的歌曲 | 一組就是一個區段。各組前後相接，不在同一時間疊放 |
+| `arrangement` | 獨立章節與配樂群組的整體順序 | 沒有配樂的章節可以夾在兩組之間 |
+
+- **時間**寫成 `[分子, 分母]`，例如 `[231, 60]` 是 3.85 秒，存檔前後完全相同。取景起點以播放時間表示，已套用原檔的 edit list。
+- **長度**三選一：`beats` 拍數、`seconds` 秒數、`free` 鎖定長度。
+- **引用**一律用 UUID。存檔與開啟都檢查引用、重複歸屬與數值範圍，不合格就不寫入。
+- **資料夾外的歌**只存歌名。存取權限綁定這台 Mac，存在 App 內，換電腦要重新選歌。
+- 節拍欄位在節奏功能加入時補上。照片、調色、主題與活動軌跡欄位留到對應里程碑再定。
 
 ```json
 {
-  "schemaVersion": 3,
-  "workspaceId": "japan-cycling-2026-10",
-  "name": "2026.10 騎車錄影",
-  "tripTimezoneOffsetMin": 540,
-  "folderTimeOffsetsMin": {
-    "iPhones/DSCF": -540
-  },
-  "defaults": {
-    "width": 3840,
-    "height": 2160,
-    "fps": { "num": 60, "den": 1 },
-    "colorSpace": "bt709-sdr",
-    "defaultClipVolume": 0.3,
-    "defaultVerticalFitMode": "blur_bg",
-    "defaultPhotoStyle": {
-      "presentation": "editorial_border",
-      "borderStyle": "polaroid_bottom",
-      "bgTone": "#0a0a0c",
-      "motion": { "preset": "none", "amount": 0.0 },
-      "captionFont": "mono"
-    }
-  },
-  "cameraColorProfiles": {
-    "insta360": {
-      "lutRelativePath": null,
-      "lutIntensity": 1.0,
-      "exposureEv": 0.0,
-      "contrast": 0.0,
-      "temperature": 0.0,
-      "tint": 0.0,
-      "saturation": 0.0
-    },
-    "fujifilm": {
-      "lutRelativePath": null,
-      "lutIntensity": 1.0,
-      "exposureEv": 0.0,
-      "contrast": 0.0,
-      "temperature": 0.0,
-      "tint": 0.0,
-      "saturation": 0.0
-    },
-    "dji_osmo_pocket": {
-      "lutRelativePath": null,
-      "lutIntensity": 1.0,
-      "exposureEv": 0.0,
-      "contrast": 0.05,
-      "temperature": 0.06,
-      "tint": 0.04,
-      "saturation": 0.0
-    }
-  },
-  "activityTracks": {
-    "trk_001": {
-      "relativePath": "GPX/2026-10-07_Cycling.fit",
-      "source": "local_file",
-      "deviceBrand": "Garmin",
-      "activityName": "Shimanami Kaido Day 1",
-      "sportType": "cycling",
-      "startTime": "2026-10-07T08:15:00+09:00",
-      "endTime": "2026-10-07T16:40:00+09:00",
-      "distanceKm": 62.4,
-      "elevationGainM": 840
-    }
-  },
-  "clips": {
-    "clip_001": {
-      "mediaType": "video",
-      "cameraProfileId": "insta360",
-      "relativePath": "Camera01/VID_20261007_091820_001.mp4",
-      "proxyRelativePath": "Camera01/LRV_20261007_091820_001.lrv",
-      "fileSize": 79072100,
-      "captureTime": "2026-10-07T09:18:20+09:00",
-      "durationSec": "12.1",
-      "width": 3840,
-      "height": 2160,
-      "rotation": 0,
-      "isVertical": false,
-      "fps": { "num": 60000, "den": 1001 },
-      "timebase": { "num": 1, "den": 60000 },
-      "codec": "hvc1",
-      "audioCodec": "aac",
-      "isHdr": false,
-      "gps": { "lat": 34.2941, "lon": 133.1782, "elevationM": 510, "source": "activity_track" },
-      "activityTrackId": "trk_001",
-      "topicId": "topic_02",
-      "status": "keep",
-      "memoryNote": "逆風騎了 60km 快抽筋，轉過彎突然看見大海"
-    },
-    "photo_001": {
-      "mediaType": "photo",
-      "cameraProfileId": "fujifilm",
-      "relativePath": "Photos/DSCF0412.JPG",
-      "fileSize": 8421000,
-      "captureTime": "2026-10-07T11:42:10+09:00",
-      "width": 6240,
-      "height": 4160,
-      "rotation": 0,
-      "isVertical": false,
-      "gps": { "lat": 34.3012, "lon": 133.1845, "elevationM": 720, "source": "exif" },
-      "activityTrackId": "trk_001",
-      "topicId": "topic_02",
-      "status": "keep"
-    }
-  },
-  "topics": [
-    {
-      "id": "topic_02",
-      "name": "10/07–10 島波海道四日騎行",
-      "chapters": [
-        {
-          "id": "ch_1",
-          "title": "Summer Ride",
-          "audio": {
-            "role": "scratch_loop",
-            "relativePath": "Music/PostRock_Scratch_104bpm.mp3",
-            "scratchLoopEnabled": true,
-            "sourceBpm": 104,
-            "correctedBpm": null,
-            "playbackRate": 1,
-            "trimStartSec": "0.0",
-            "trimEndSec": "36.92",
-            "volume": 1.0,
-            "fadeInSec": "1.0",
-            "fadeOutSec": "2.0"
-          },
-          "grid": {
-            "mode": "beat",
-            "beatOffsetSec": "0.42",
-            "beatsPerSlot": 8,
-            "fixedSlotSec": "4.5"
-          },
-          "transitionAfter": { "type": "fade_to_black", "durationSec": "1.0" }
-        }
-      ],
-      "sequence": [
-        {
-          "id": "item_001",
-          "chapterId": "ch_1",
-          "clipId": "clip_001",
-          "durationMode": "grid",
-          "spanSlots": 1.0,
-          "customDurationSec": null,
-          "trimStartPts": 150000,
-          "volume": 0.3,
-          "muted": false,
-          "audioBreath": { "enabled": false, "bgmDuckTo": 0.15, "fadeSec": "0.6" },
-          "verticalFitMode": "blur_bg",
-          "cropYOffset": 0.0,
-          "photoStyle": {
-            "presentation": "editorial_border",
-            "borderStyle": "polaroid_bottom",
-            "bgTone": "#0a0a0c",
-            "motion": { "preset": "none", "amount": 0.0 },
-            "caption": { "enabled": true, "text": "2026.10.07 · 龜老山展望台 · 307m", "font": "mono" }
-          },
-          "colorOverride": { "exposureEv": 0.0, "contrast": 0.0, "temperature": 0.0, "tint": 0.0, "saturation": 0.0 },
-          "transitionIn": { "type": "none", "durationSec": "0" },
-          "transitionOut": { "type": "none", "durationSec": "0" }
-        }
-      ]
-    }
-  ]
+  "schemaVersion": 4,
+  "id": "A75A05EB-…",
+  "sources": [{ "id": "630FAE7B-…", "path": "iPhone/IMG_2181.MOV", "fileSize": 58269180,
+                "playable": [{ "start": [0, 600], "end": [5712, 600] }] }],
+  "segments": [{ "id": "CF1974D9-…", "source": "630FAE7B-…", "mark": "keep" }],
+  "cards": [{ "id": "17916592-…", "segment": "CF1974D9-…", "start": [231, 60],
+              "length": { "seconds": [120, 60] }, "needsAlign": false, "volume": 0.3, "muted": false }],
+  "chapters": [{ "id": "64ECC3E7-…", "order": "auto", "cards": ["17916592-…"] }],
+  "musicGroups": [{ "id": "63B65BD1-…", "chapters": ["64ECC3E7-…"],
+                    "tracks": [{ "id": "8E5271A5-…", "name": "Storybook.mp3", "path": "Music/Storybook.mp3", "volume": 1 }] }],
+  "arrangement": [{ "group": "63B65BD1-…" }]
 }
 ```
 
@@ -657,6 +522,7 @@ flowchart LR
 | **品質與 IMU** | Accelerate、Vision 與機型解析器 | 本機品質評分、相似片段、運動分析及後續人臉輔助 |
 | **動效與圖示** | SwiftUI／AppKit | 優先使用系統圖示與原生動效，連續操作可中斷動畫 |
 | **大量素材** | Foundation、Swift Concurrency、NSCollectionView 或 SwiftUI 延遲載入容器 | 非同步讀取、可視區縮圖、可取消的背景工作與可回收快取 |
+| **節拍分析** | MusicUnderstanding | 本機偵測每一拍、小節起點與段落，需 macOS 27 |
 | **狀態與本機儲存** | Foundation、JSON、Undo/Redo | 素材資料夾保存專案，Application Support 保留快照，Caches 保存可重建資料 |
 | **樣式系統** | 原生語意化設計變數 | 單一 Obsidian Studio 深色風格 |
 
@@ -681,15 +547,16 @@ flowchart LR
    - **M1-Core — 剪完第一部約 60 秒的真實旅遊短片**
      - 必做：Obsidian、單資料夾單主題、Metadata 與原生代理配對、縮圖、`V/C/X/Z`、播放與復原、JSON 自動儲存、重開及快照復原。
      - 單首本機配樂、BPM 校正、第一拍、換歌、2D 拖曳排序、預設格長與 Free、等長滑動取景與保留取景中心。提供全片連播、`Space` 配樂試看與 `Shift+Space` 接縫試看 ±1.5 秒。
+     - `S` 分割、框選分類與相鄰合併，排在挑片之後實作。
      - 硬切與基本音量，優先直出 4K60 SDR MP4。若 Phase 0 判定 MP4 受阻，先用已驗證的 FCPXML 交給外部剪輯軟體完成成片，記錄未通過的 MP4 驗收。M1C 仍須交付雙軌輸出。
-     - 不依賴 CV，不含智慧分類、軌跡、AI、長片框選、照片樣式、多章節、Auto-Fit、Ducking 與進階轉場。基本分割與框選是否提前仍待確認，暫列 M1A。
+     - 不依賴 CV，不含智慧分類、軌跡、AI、照片樣式、多章節、Auto-Fit、Ducking 與進階轉場。
      - 驗收：同趟旅行匯入 30 支影片、挑出 15 支，混排半格、跨格與 Free，滑動裁切至少 5 個有明確動作的鏡頭。連播並試看接縫，換不同 BPM 的歌後確認 Free 不變，統計動作被切掉及需要重裁的卡數。
      - 輸出約 60 秒成片，比對切點、構圖、色彩與音畫同步。重開確認海選、排序、裁切與配樂完整還原。記錄從掛載到首次可挑片、完成初剪、成功輸出的時間及等待原因。
    - **Milestone 1A — 整理、專案級 CV 與海選可用**：
-     - 專案總覽＋單資料夾多主題＋`tempo-project.json`（v3，含 `mediaType` 與調色欄位預留）混合儲存
+     - 專案總覽＋單資料夾多主題＋`tempo-project.json` 混合儲存
      - 本機自動分類演算法（僅讀 Metadata：連續日期＋GPS/跨品牌標準活動檔 `.FIT`/`.GPX`/`.TCX`＋靜態照片 `.JPG/.PNG/.WEBP` EXIF＋相機時差校正）＋智慧匯入整理精靈（含 BYOK AI 問答與純本機雙軌）
      - **進入單一獨立專案後可手動啟動背景 CV 分析**（4 指標核心引擎＋原音能量＋pHash，背景工作並行與本機快取）
-     - 極速海選室（原生清單按需載入、三態鍵盤快篩、Hover-Skim、原生 `.LRF/.LRV` 加速、完整 CV 品質條與低調 NG 提示、本機 pHash 相似連拍摺疊、現場脈絡命名、`N` 記憶微註記、照片預設隱藏開關、**非破壞性分割合併、框選分類、節拍吸附與其他已用範圍提示**）
+     - 極速海選室（原生清單按需載入、三態鍵盤快篩、Hover-Skim、原生 `.LRF/.LRV` 加速、完整 CV 品質條與低調 NG 提示、本機 pHash 相似連拍摺疊、現場脈絡命名、`N` 記憶微註記、照片預設隱藏開關、其他已用範圍提示）
      - 驗收：以 150～400 支素材背景分析，連按海選 P95 ≤ 100ms，復原與重開後選片及框選結果一致。
    - **Milestone 1B — 2D 音樂小節故事板與滑動裁切可用**：
      - 2D 音樂小節格線故事板（多章節與多首配樂、Beat Grid / 固定秒數 / Auto-Fit、`0.5x`～`3x` 跨格伸縮與例外解鎖、備用池、節奏密度迷你條與連續等長微提示、單卡一鍵「🌬️ 原音呼吸／配樂自動淡入淡出」）
@@ -700,6 +567,7 @@ flowchart LR
      - 長片連續試看、切點流暢度、記憶體及預覽與成片一致性回歸測試
      - 本機 **4K60 SDR MP4 直出** ＋ **FCPXML（`.fcpxml`）時間軸逃生口**（含白邊／Caption 照片卡片自動烘焙 4K PNG 與原音呼吸音量關鍵幀，無痛接軌 DaVinci Resolve / Final Cut Pro）
      - 驗收：沿用 Phase 0 短片，再加入長片與時間軸交換案例。MP4 及 FCPXML 均須通過，核對照片烘焙、音量關鍵幀與重新連結。
+   - **App Store 上架準備**（M1-Core 可用後）：正式 Bundle ID、App 圖示、隱私權資訊清單、發行簽署，並在另一台 Mac 驗證安裝、檔案權限與離線使用。
 3. **Phase 2 — 多機色調一致、兩階段 AI 配樂導演、IMU 融合、跨品牌穿戴同步與完整體驗**
    - **相機 IMU 遙測與進階本機 CV（免 API 費）**：融合 GoPro、Insta360、DJI 三軸陀螺儀與加速度計，分析晃動、運鏡、地平線與動作張力。無 IMU 時沿用視覺光流，另提供本機人臉微笑與地平線輔助。
    - **跨品牌穿戴裝置 API 自動同步**：BYOK **Strava API（跨 Apple Watch / Android Wear OS / Garmin / COROS / 手環萬用樞紐）** ＋ **Garmin Connect Personal API** 自動拉取活動軌跡與生理串流
@@ -720,6 +588,8 @@ flowchart LR
 
 ## 9. 已確認規格決策紀錄（v1.17）
 
+- **2026-12-25 M1-Core 開工**　最低系統定為 macOS 27。分割與框選移入 M1-Core。確認子素材標記繼承、進度口徑與「全部」的範圍，見[設計決策](design/DECISIONS.md) D38～D40。一組配樂是一個區段，各組前後相接、不疊放。專案檔 v4 為**暫定**，見 §5.2。
+
 - **v1.17 總覽、章節與配樂群組**　新增專案內總覽。章節可獨立或連續成組，跨組先保留取景與實長，對拍另行確認。全片配樂、章節配樂、配樂清單是建立入口。「僅原音」可套用單段或整章，只改配樂包絡，保留原音設定。新互動的交付里程碑另議，保留原 M1-Core 範圍與 v3 草案。
 
 - **v1.16 故事板編排**　有限伸縮卡寬、放開後重排、右欄分頁、恢復拍攝時間排序與精修復原方式已確認。接縫試看改用 Shift+Space，精修僅播素材改用 Option+Space。分期與專案格式不變。
@@ -729,7 +599,7 @@ flowchart LR
 - **核心哲學「人為導演 × 專案級本機 CV＋IMU 副駕駛 × 隱形 AI 協作」**：消滅機械整理與對拍苦工、保留人類策展與回味旅行的樂趣；**明確不做雲端 AI 視覺看影片畫面或自動代剪**，並以使用者情境劃清處理節點——總資料夾匯入僅讀取檔案 Metadata 與切分獨立專案，進入單一活動專案後才由使用者啟動完整**零 API 費本機品質分析**（清晰度、光流 Jerk 運鏡穩定度、畫面變化、曝光異常、pHash 相似連拍摺疊，Phase 2 融合 **GoPro / Insta360 / DJI 硬體 IMU 陀螺儀與加速度計遙測**、原音能量與本機 人臉微笑），讓海選與裁切逐步取得 **4px 品質熱力條**、**智慧預設起點**、**頭尾雙畫面預覽**，以及來源長片的 **`S` 分割與框選分類（含節拍吸附及已取用區段提示）**；同時以「現場脈絡命名」與「記憶微註記」經使用者選取後串聯 AI 配樂導演與文青字卡。
 - **跨品牌穿戴裝置與統一旅遊脈絡層**：不綁死 Garmin，Phase 1 本機統一支援 `.FIT / .GPX / .TCX` 三大標準格式涵蓋 Apple Watch、Android Wear OS、Garmin、COROS 與運動手環；Phase 2 以 **Strava API（跨品牌萬用樞紐）＋ Garmin Connect Personal API** 實現自動同步；Phase 3 補齊 Google Maps `Timeline.json` 與 Flighty／住宿 `.ics`。
 - **交付順序**：凍結功能範圍，新需求進 backlog。Phase 0 → M1-Core（MP4 優先、FCPXML 備援、無 CV 依賴、單一主題歸屬）→ M1A → M1B → M1C。Phase 2、3 保留原有功能範圍。
-- **平台與渲染**：僅開發 Apple Silicon macOS 原生 App，採 SwiftUI／AppKit。影音優先使用 AVFoundation 與 Core Image。預覽與輸出共用 Render Plan 和色彩規則，依實測決定是否需要底層最佳化。最低機型與系統版本待驗證。
+- **平台與渲染**：僅開發 Apple Silicon macOS 原生 App，採 SwiftUI／AppKit。影音優先使用 AVFoundation 與 Core Image。預覽與輸出共用 Render Plan 和色彩規則，依實測決定是否需要底層最佳化。最低 macOS 27，最低機型待驗證。
 - **格式、代理與多風格靜態照片**：影片支援 `.MP4`/`.MOV`（自動配對 DJI `.LRF` 與 Insta360 `.LRV` 代理；支援 `AAC` 略過 `apple_apac`、`pcm_s24le` 與無音軌）；靜態照片支援三種呈現風格（**Ken Burns 滿版微動態**、**黑底畫廊完整定格**、**文青白邊相紙框**）與**極簡 Caption**（Phase 1 支援 `.JPG/.PNG/.WEBP`，Phase 2 補齊 `.HEIC`原生解碼與 EXIF/Garmin/微註記自動帶入 Caption），海選室預設隱藏照片可一鍵切入避免海量照片淹沒影片。
 - **細膩敘事手感與兩階段 AI 配樂導演**：裁切抽屜內建**前後鏡接縫試看（±1.5s）**；故事板支援**一鍵「🌬️ 原音呼吸／配樂自動淡入淡出」**保留海浪、街頭藝人與人聲層次，並內建**節奏密度迷你條**與非侵入式連續等長微提示（Phase 2 擴充總小節守恆的一鍵節奏呼吸模板）。正式配樂以使用者確認的摘要生成，保留切點並檢查樂句偏差。
 - **視覺、多機調色與雙軌輸出**：採 Obsidian Studio 深色風格，優先使用原生控制項，核心剪輯區按需客製化（見 `docs/DESIGN_SYSTEM.md`）；Phase 2 提供「機型批次 Look ＋ 單片 5 參數微調 ＋ `.cube` LUT ＋ 鄰鏡 A/B 對照」解決多機色調落差；最終同時支援 **4K 60fps SDR（Rec.709）MP4 本機直出**，以及 **FCPXML（Phase 1）/ OTIO（Phase 2）專業時間軸逃生口**無痛接軌 DaVinci Resolve 與 Final Cut Pro。

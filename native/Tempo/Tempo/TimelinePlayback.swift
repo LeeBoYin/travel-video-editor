@@ -79,6 +79,8 @@ extension RenderPlan {
 @MainActor @Observable
 final class TimelinePlayback {
     let player = AVPlayer()
+    /// Shown by the view from the start, because the film is prepared on it.
+    let layer = AVPlayerLayer()
     private(set) var timeline: Timeline?
     private(set) var frame: Int64 = 0
     private(set) var playing = false
@@ -121,10 +123,16 @@ final class TimelinePlayback {
             guard token == revision, !Task.isCancelled else { return }
             let mix = await result.audio.previewMix(soundtrack)
             guard token == revision, !Task.isCancelled else { return }
-            access = resources
-            timeline = result
             let item = result.video.makePlayerItem()
             item.audioMix = mix
+            player.replaceCurrentItem(with: item)
+            await result.video.warmUp(layer)
+            guard token == revision, !Task.isCancelled else {
+                if player.currentItem === item { player.replaceCurrentItem(with: nil) }
+                return
+            }
+            access = resources
+            timeline = result
             status = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                 guard item.status == .failed else { return }
                 Task { @MainActor in
@@ -133,7 +141,6 @@ final class TimelinePlayback {
                     self.error = item.error?.localizedDescription ?? "無法播放合成影片"
                 }
             }
-            player.replaceCurrentItem(with: item)
             clock = player.addPeriodicTimeObserver(forInterval: RenderPlan.time(atFrame: 2), queue: .main) {
                 [weak self, weak item] _ in
                 MainActor.assumeIsolated {

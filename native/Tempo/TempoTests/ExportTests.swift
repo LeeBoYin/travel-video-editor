@@ -32,6 +32,57 @@ final class ExportTests: XCTestCase {
         XCTAssertTrue(tracks.isEmpty)
     }
 
+    func testFilmsWithHDRKeepEveryPictureAndSteadyBrightness() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let plain = folder.appendingPathComponent("plain.mov")
+        let bright = folder.appendingPathComponent("bright.mov")
+        try await writeTestClip(to: plain, sampleTicks: Array(0..<12), endTick: 40)
+        try await writeTestClip(to: bright, sampleTicks: Array(0..<40), endTick: 40, hdr: true)
+        let loaded = try await OriginalVideo.load(url: bright)
+        XCTAssertTrue(loaded.isHDR)
+        for (names, dissolve) in [([plain, bright, plain], 0), ([bright, plain, bright], 0), ([bright, bright], 18)] {
+            let files = names.map { MediaFile(url: $0, relativePath: $0.lastPathComponent) }
+            let trim = try XCTUnwrap(SlipTrim(playableRange: loaded.playableTimeRanges[0], frameCount: 30, startFrame: 20))
+            let trims = Dictionary(uniqueKeysWithValues: [plain, bright].map { ($0, trim) })
+            let snapshot = ExportSnapshot(folder: folder, files: files, trims: trims, soundtrack: .init(),
+                                          effects: .init(dissolveFrames: Int64(dissolve)))
+            let destination = folder.appendingPathComponent(UUID().uuidString + ".mp4")
+            try await MP4Exporter.export(snapshot, to: destination) { _ in }
+            let plan = try await snapshot.timeline().plan
+            XCTAssertEqual(plan.dissolveCuts.isEmpty, dissolve == 0)
+            let light = try await brightness(of: destination)
+            XCTAssertEqual(light.count, Int(plan.frameCount))
+            for segment in plan.segments where segment.sourceID == "bright.mov" {
+                let range = Int(segment.outputFrames.lowerBound)..<Int(segment.outputFrames.upperBound)
+                for frame in range { XCTAssertEqual(light[frame], light[range.upperBound - 1], accuracy: 6, "\(names.count) \(frame)") }
+            }
+        }
+    }
+
+    /// Average 10-bit luma of every picture.
+    private func brightness(of url: URL) async throws -> [Double] {
+        let asset = AVURLAsset(url: url)
+        let track = try await asset.loadTracks(withMediaType: .video)[0]
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange])
+        reader.add(output)
+        reader.startReading()
+        var result: [Double] = []
+        while let sample = output.copyNextSampleBuffer() {
+            guard let image = sample.imageBuffer else { continue }
+            CVPixelBufferLockBaseAddress(image, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+            let row = CVPixelBufferGetBytesPerRowOfPlane(image, 0) / 2
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(image, 0)).assumingMemoryBound(to: UInt16.self)
+            var sum = 0
+            for y in 0..<20 { for x in 0..<20 { sum += Int(base[(y + 1) * 100 * row + (x + 1) * 180] >> 6) } }
+            result.append(Double(sum) / 400)
+        }
+        return result
+    }
+
     func testDestinationCreatedDuringEncodeIsNeverReplaced() async throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

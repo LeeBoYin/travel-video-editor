@@ -88,6 +88,7 @@ struct OriginalVideo {
     let timing: VideoTrackTiming
     var playableTimeRanges: [CMTimeRange] { timing.playableRanges }
     let geometry: RenderPlan.Geometry
+    var isHDR = false
 
     static func load(url: URL, trackID: CMPersistentTrackID? = nil) async throws -> OriginalVideo {
         var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
@@ -100,7 +101,8 @@ struct OriginalVideo {
         guard let track = tracks.first(where: { trackID == nil || $0.trackID == trackID }) else {
             throw LoadError.videoTrackUnavailable
         }
-        let (size, transform, edits) = try await track.load(.naturalSize, .preferredTransform, .segments)
+        let (size, transform, edits, traits) = try await track.load(.naturalSize, .preferredTransform, .segments,
+                                                                    .mediaCharacteristics)
         let mappings = edits.filter { !$0.isEmpty }.map { edit in
             // The cursor lands on the sample shown at that time, or on the first one after it.
             track.makeSampleCursor(presentationTimeStamp: edit.timeMapping.source.start)
@@ -108,7 +110,8 @@ struct OriginalVideo {
         }
         let timing = VideoTrackTiming(mappings: mappings)
         return OriginalVideo(asset: asset, track: track, timing: timing,
-                             geometry: .init(naturalSize: size, preferredTransform: transform))
+                             geometry: .init(naturalSize: size, preferredTransform: transform),
+                             isHDR: traits.contains(.containsHDRVideo))
     }
 }
 
@@ -181,11 +184,28 @@ enum VideoCompositionBuilder {
     struct Result {
         let composition: AVComposition
         let videoComposition: AVVideoComposition
+        /// The system converts the first HDR picture of every track too pale, and the rest correctly.
+        /// Rendering these frames once before the film is shown or written puts that picture out of sight.
+        let warmUps: [CMTime]
 
         func makePlayerItem() -> AVPlayerItem {
             let item = AVPlayerItem(asset: composition)
             item.videoComposition = videoComposition
             return item
+        }
+
+        /// The conversion starts over whenever something is attached to the player, so this needs the
+        /// layer that will show the film. Cover it meanwhile. Without a screen it only gives up waiting.
+        @MainActor
+        func warmUp(_ layer: AVPlayerLayer) async {
+            for time in warmUps {
+                await layer.player?.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+                let limit = ContinuousClock.now + .milliseconds(500)
+                while !layer.isReadyForDisplay, !Task.isCancelled, ContinuousClock.now < limit {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                try? await Task.sleep(for: .milliseconds(30))
+            }
         }
     }
 
@@ -225,6 +245,14 @@ enum VideoCompositionBuilder {
             return Shot(track: track, segment: segment, bounds: bounds)
         }
 
+        let warmUps = tracks.indices.compactMap { lane in
+            plan.segments.indices.first { $0 % tracks.count == lane && sources[plan.segments[$0].sourceID]?.isHDR == true }
+                .map { index in
+                    let frames = plan.segments[index].outputFrames
+                    return RenderPlan.time(atFrame: (frames.lowerBound + frames.upperBound) / 2)
+                }
+        }
+
         var instructions: [AVMutableVideoCompositionInstruction] = []
         var cursor: CMTime = .zero
         for (index, shot) in shots.enumerated() {
@@ -260,7 +288,7 @@ enum VideoCompositionBuilder {
         video.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         video.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         video.instructions = instructions
-        return Result(composition: composition, videoComposition: video)
+        return Result(composition: composition, videoComposition: video, warmUps: warmUps)
     }
 
     private struct Shot {

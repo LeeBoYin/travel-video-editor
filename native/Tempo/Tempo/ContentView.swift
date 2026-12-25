@@ -512,10 +512,11 @@ struct PlayerSurface: NSViewRepresentable {
     let player: AVPlayer
     /// Shows HDR footage like the stills and the finished film, which are SDR.
     var standardRange = false
+    var layer = AVPlayerLayer()
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        let layer = AVPlayerLayer(player: player)
+        layer.player = player
         layer.videoGravity = .resizeAspect
         if standardRange { layer.preferredDynamicRange = .standard }
         view.layer = layer
@@ -524,7 +525,8 @@ struct PlayerSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        (view.layer as? AVPlayerLayer)?.player = player
+        guard let layer = view.layer as? AVPlayerLayer, layer.player !== player else { return }
+        layer.player = player
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: ()) {

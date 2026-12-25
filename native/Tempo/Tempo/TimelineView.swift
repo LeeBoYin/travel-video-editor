@@ -63,17 +63,21 @@ struct TimelineView: View {
             if let error = playback.error {
                 ContentUnavailableView("無法連播", systemImage: "exclamationmark.triangle",
                                        description: Text(error))
-            } else if let plan = playback.timeline?.plan {
-                Color.black.overlay { PlayerSurface(player: playback.player) }
-                    .frame(minHeight: 120)
-                transport(plan)
-                previewControls(plan)
-                HStack(spacing: 20) {
-                    volume("原音", $soundtrack.original)
-                    volume("配樂", $soundtrack.music).disabled(soundtrack.url == nil)
-                }
             } else {
-                ProgressView("正在組合影片與音訊").frame(maxWidth: .infinity, maxHeight: .infinity)
+                Color.black
+                    .overlay { PlayerSurface(player: playback.player, layer: playback.layer) }
+                    .overlay {
+                        if playback.timeline == nil { Color.black.overlay { ProgressView("正在組合影片與音訊") } }
+                    }
+                    .frame(minHeight: 120)
+                if let plan = playback.timeline?.plan {
+                    transport(plan)
+                    previewControls(plan)
+                    HStack(spacing: 20) {
+                        volume("原音", $soundtrack.original)
+                        volume("配樂", $soundtrack.music).disabled(soundtrack.url == nil)
+                    }
+                }
             }
             Text("依清單順序連播 · 留用片段依節奏取長度，其他取前 2 秒 · 配樂播放一次")
                 .font(.caption).foregroundStyle(.secondary)

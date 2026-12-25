@@ -71,11 +71,18 @@ enum MP4Exporter {
                                _ progress: @escaping @Sendable (Double) -> Void) async throws {
         let asset = timeline.video.composition
         let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = CMTimeRange(start: .zero, duration: timeline.plan.duration)
+        let film = CMTimeRange(start: .zero, duration: timeline.plan.duration)
+        // The picture reader starts on the warm-up frames, so sound needs a reader of its own.
+        var passes = timeline.video.warmUps.map { CMTimeRange(start: $0, duration: RenderPlan.frameDuration) } + [film]
+        reader.timeRange = passes.removeFirst()
+        let soundReader = try AVAssetReader(asset: asset)
+        soundReader.timeRange = film
+        let readers = [reader, soundReader]
         let writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
         let video = AVAssetReaderVideoCompositionOutput(videoTracks: try await asset.loadTracks(withMediaType: .video),
             videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange])
         video.videoComposition = timeline.video.videoComposition
+        video.supportsRandomAccess = true
         let size = RenderPlan.renderSize
         let videoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
@@ -86,7 +93,7 @@ enum MP4Exporter {
                                                AVVideoExpectedSourceFrameRateKey: RenderPlan.framesPerSecond,
                                                AVVideoAverageBitRateKey: bitRate]
         ]
-        func connect(_ output: AVAssetReaderOutput, _ type: AVMediaType,
+        func connect(_ output: AVAssetReaderOutput, _ reader: AVAssetReader, _ type: AVMediaType,
                      _ settings: [String: Any]) throws -> AVAssetWriterInput {
             guard reader.canAdd(output), writer.canApply(outputSettings: settings, forMediaType: type) else {
                 throw Failure.settings
@@ -99,9 +106,9 @@ enum MP4Exporter {
             writer.add(input)
             return input
         }
-        let videoInput = try connect(video, .video, videoSettings)
+        let videoInput = try connect(video, reader, .video, videoSettings)
         let pixels = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoInput, sourcePixelBufferAttributes: nil)
-        var lanes: [(AVAssetReaderOutput, AVAssetWriterInput)] = [(video, videoInput)]
+        var lanes: [(AVAssetReader, AVAssetReaderOutput, AVAssetWriterInput)] = [(reader, video, videoInput)]
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         if !tracks.isEmpty {
             let audio = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
@@ -109,19 +116,27 @@ enum MP4Exporter {
                 AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false
             ])
             audio.audioMix = timeline.audio.mix(original: sound.original, music: sound.music)
-            let input = try connect(audio, .audio, [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
+            let input = try connect(audio, soundReader, .audio, [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
                                                      AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 256_000])
-            lanes.append((audio, input))
+            lanes.append((soundReader, audio, input))
         }
-        guard reader.startReading() else { throw reader.error ?? Failure.read }
-        defer { if reader.status == .reading { reader.cancelReading() } }
+        defer { for reader in readers where reader.status == .reading { reader.cancelReading() } }
+        for (reader, _, _) in lanes {
+            guard reader.startReading() else { throw reader.error ?? Failure.read }
+        }
+        while !passes.isEmpty {
+            while video.copyNextSampleBuffer() != nil {}
+            guard reader.status == .reading else { throw reader.error ?? Failure.read }
+            video.reset(forReadingTimeRanges: [NSValue(timeRange: passes.removeFirst())])
+        }
+        video.markConfigurationAsFinal()
         guard writer.startWriting() else { throw writer.error ?? Failure.write }
         defer { if writer.status == .writing { writer.cancelWriting() } }
         writer.startSession(atSourceTime: .zero)
         // Separate producers let either track apply backpressure without starving the other.
         let plan = timeline.plan
         try await withThrowingTaskGroup(of: Void.self) { group in
-            for (output, input) in lanes {
+            for (reader, output, input) in lanes {
                 group.addTask {
                     func waitForInput() async throws {
                         while !input.isReadyForMoreMediaData {
@@ -166,7 +181,9 @@ enum MP4Exporter {
             }
             while let _ = try await group.next() {}
         }
-        guard reader.status == .completed else { throw reader.error ?? Failure.read }
+        for (reader, _, _) in lanes {
+            guard reader.status == .completed else { throw reader.error ?? Failure.read }
+        }
         try Task.checkCancellation()
         writer.endSession(atSourceTime: plan.duration)
         await writer.finishWriting()

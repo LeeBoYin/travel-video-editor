@@ -182,6 +182,7 @@ final class Reviewer {
         film = Film(store: store)
         film.didEnd = { [weak self] in self?.filmEnded() }
         finder.changed = { [weak self] fresh in self?.show(found: fresh) }
+        store.didQuiet = { [weak self] count in self?.say("\(count) 段很吵，自動只留配樂") }
         store.didRestore = { [weak self] old, new in self?.follow(from: old, to: new) }
     }
 

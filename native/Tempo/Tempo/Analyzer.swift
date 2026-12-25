@@ -41,6 +41,8 @@ final class Analyzer {
     /// Playing and exporting go first.
     @ObservationIgnored var busy: () -> Bool = { false }
     @ObservationIgnored var changed: () -> Void = {}
+    /// Everything that can be has been watched and listened to.
+    @ObservationIgnored var studied: () -> Void = {}
 
     init(cache: InsightCache = .init()) { self.cache = cache }
 
@@ -114,9 +116,17 @@ final class Analyzer {
         await go(.glance, items.filter { insights[$0.source] == nil }, atOnce: 4, share: 12) { item in
             try await Looking.glance(at: try await Self.video(of: item.file))
         }
+        let before = insights
         await go(.study, items.filter { (insights[$0.source]?.stage ?? .glance) < .full }, atOnce: 3, share: 4) { item in
-            try await Looking.study(try await Self.video(of: item.file))
+            var insight = try await Looking.study(try await Self.video(of: item.file))
+            // Proxies may come without sound.
+            insight.loudness = try? await Looking.loudness(of: try await OriginalVideo.load(url: item.file.url))
+            try Task.checkCancellation()
+            if let old = before[item.source] { (insight.title, insight.summary, insight.described) = (old.title, old.summary, old.described) }
+            return insight
         }
+        guard !Task.isCancelled else { return }
+        studied()
         while LocalModel.state == .preparing {
             guard !Task.isCancelled else { return }
             step = nil

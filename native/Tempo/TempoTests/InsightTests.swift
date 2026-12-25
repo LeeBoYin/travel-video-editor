@@ -49,6 +49,46 @@ final class InsightTests: XCTestCase {
         return (store, analyzer)
     }
 
+    func testNoisyShotsKeepOnlyTheMusicUntilTheUserDecides() async throws {
+        var cabin = insight([Looking.cabin], 0), waterfall = insight(["水"], 5), quiet = insight([Looking.cabin], 10)
+        (cabin.loudness, waterfall.loudness, quiet.loudness) = (-24, -22, -48)
+        let (store, _) = try await open([cabin, waterfall, quiet])
+        let undo = UndoManager()
+        store.undoManager = undo
+        for clip in store.catalog.clips { store.edit("留用") { $0.mark(clip.id, as: .keep) } }
+        func muted() -> [Bool] { store.catalog.shots.map { store.catalog.card($0.card)!.muted } }
+        XCTAssertEqual(muted(), [false, false, false], "Without music nothing would be heard")
+
+        store.edit("music") { project in
+            project.group(project.chapterOrder)
+            project.musicGroups[0].tracks = [.init(name: "a", duration: 60_000)]
+        }
+        XCTAssertEqual(muted(), [true, false, false])
+        let card = store.catalog.shots[0].card
+
+        // Given back by hand, it stays that way whatever comes next.
+        store.edit("sound") { $0.cards[$0.cards.firstIndex { $0.id == card }!].muted = false }
+        store.edit("title") { $0.musicGroups[0].title = "b" }
+        XCTAssertEqual(muted(), [false, false, false])
+        undo.undo()
+        undo.undo()
+        XCTAssertEqual(muted(), [true, false, false])
+        store.edit("no music") { $0.musicGroups[0].tracks = [] }
+        XCTAssertEqual(muted(), [false, false, false])
+    }
+
+    func testTheFirstVersionIsListenedToAgainButKeepsItsWords() async throws {
+        var old = insight([], 0, title: "雲海")
+        old.version = 1
+        let (store, analyzer) = try await open([old])
+        let known = try XCTUnwrap(analyzer.insights.values.first)
+        XCTAssertEqual(known.version, Insight.current)
+        XCTAssertEqual(known.stage, .full)
+        XCTAssertEqual(known.title, "雲海")
+        XCTAssertNil(known.loudness, "The test clip has no sound")
+        XCTAssertEqual(store.catalog.clips.count, 1)
+    }
+
     func testTagsBelongToThePieceTheyWereSeenIn() {
         let insight = Insight(stage: .full, parts: [.init(start: 0, end: 10, tags: ["人物"]), .init(start: 10, end: 20, tags: ["水", "森林"])], prints: [])
         XCTAssertEqual(insight.tags(from: 0, to: 20), ["人物", "水", "森林"])

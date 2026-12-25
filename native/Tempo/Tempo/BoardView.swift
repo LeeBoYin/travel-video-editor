@@ -643,7 +643,7 @@ private struct BoardCard: View {
     @ViewBuilder private var soundBadge: some View {
         let card = reviewer.store.catalog.card(shot.card)
         if let sound = card?.sound { badge("", Theme.text, symbol: sound == .originalOnly ? "waveform" : "wind") }
-        else if card?.muted == true, !shot.isStill { badge("", Theme.secondary, symbol: "speaker.slash") }
+        else if card?.muted == true, !shot.isStill { badge(card?.quieted == true ? "自動" : "", Theme.secondary, symbol: "speaker.slash") }
     }
 
     @ViewBuilder private var lengthBadge: some View {

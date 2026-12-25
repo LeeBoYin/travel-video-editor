@@ -271,6 +271,10 @@ private struct CardInfo: View {
         }
     }
 
+    private var isLoud: Bool {
+        !cards.isEmpty && cards.allSatisfy { reviewer.catalog.clip(ofCard: $0)?.findings.isLoud == true }
+    }
+
     @ViewBuilder private var sound: some View {
         let muted = common(\.muted), volume = common(\.volume), choice = common(\.sound)
         InfoRow(name: "原音") {
@@ -289,6 +293,21 @@ private struct CardInfo: View {
                 }
                 .buttonStyle(.plain).accessibilityLabel(muted == true ? "開啟原音" : "靜音")
             }
+        }
+        if common(\.quieted) == true {
+            HStack {
+                Text("這裡很吵，自動只留配樂").foregroundStyle(Theme.secondary)
+                Spacer(minLength: 0)
+                Button("改回") { reviewer.change(cards, "開啟原音") { $0.muted = false } }.controlSize(.small)
+            }
+            .font(.caption)
+        } else if muted == false, choice == .some(nil), isLoud {
+            HStack {
+                Text("原音很大聲，可能是吵雜，也可能是水聲或風聲").foregroundStyle(Theme.secondary)
+                Spacer(minLength: 0)
+                Button("只留配樂") { reviewer.change(cards, "靜音") { $0.muted = true } }.controlSize(.small)
+            }
+            .font(.caption)
         }
         InfoRow(name: "配樂退讓") {
             Picker("配樂退讓", selection: Binding(get: { choice.map { $0?.rawValue ?? "none" } ?? "mixed" }, set: { next in

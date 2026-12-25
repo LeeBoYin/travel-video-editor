@@ -115,6 +115,8 @@ struct Project: Codable, Equatable {
         var volume = 0.3
         var muted = false
         var sound: Sound?
+        /// Muted for the user because the place was very loud. False once the user has set the sound.
+        var quieted: Bool?
         /// How the film enters this card. Nil is a hard cut.
         var transition: Transition?
         /// Nil follows the project.

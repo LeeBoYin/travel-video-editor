@@ -24,7 +24,7 @@ struct Insight: Codable, Equatable, Sendable {
         static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
     }
 
-    static let current = 1
+    static let current = 2
     var version = Self.current
     var stage: Stage
     var parts: [Part]
@@ -33,8 +33,15 @@ struct Insight: Codable, Equatable, Sendable {
     /// The model's words for the middle picture. Drafts only.
     var title: String?
     var summary: String?
+    /// How loud it mostly is, in decibels. Nil without sound.
+    var loudness: Double?
     /// Asked already, whether or not anything useful came back.
     var described: Bool?
+
+    /// Among 184 clips from mountain walks, loud ones lie above -32 and all others below -39.
+    var isLoud: Bool { (loudness ?? -100) > -35 }
+    /// A waterfall is loud too, so it also has to look like a cable car.
+    var isNoisy: Bool { isLoud && tags(from: parts.first?.start ?? 0, to: parts.last?.end ?? 0).contains(Looking.cabin) }
 
     /// Shots closer than this are nearly identical. Tried on several hundred clips from mountain walks.
     static let alike: Float = 0.3
@@ -83,8 +90,10 @@ struct InsightCache: Sendable {
 
     func load(_ file: MediaFile) -> Insight? {
         guard let data = try? Data(contentsOf: place(file)),
-              let insight = try? PropertyListDecoder().decode(Insight.self, from: data), insight.version == Insight.current else { return nil }
-        return insight
+              var insight = try? PropertyListDecoder().decode(Insight.self, from: data) else { return nil }
+        // The first version did not listen. Its words are still good.
+        if insight.version == 1 { (insight.version, insight.stage) = (Insight.current, .glance) }
+        return insight.version == Insight.current ? insight : nil
     }
 
     func save(_ insight: Insight, for file: MediaFile) {
@@ -126,8 +135,10 @@ enum Looking {
         ("水", ["water", "water_body", "creek", "river", "waterways", "waterfall", "lake"], 0.6),
         ("水", ["ocean", "sea"], 0.5),
         ("森林", ["forest", "foliage", "tree", "evergreen", "wood_natural"], 0.6),
-        ("山景", ["hill", "mountain", "volcano"], 0.5)
+        ("山景", ["hill", "mountain", "volcano"], 0.5),
+        (cabin, ["cableway", "chairlift"], 0.4)
     ]
+    static let cabin = "纜車"
     static let person = "人物"
     static let lengthy = "冗長"
 
@@ -317,6 +328,41 @@ enum Looking {
             }
         }
         return (Double(bright) / Double(max(count, 1)), Double(dark) / Double(max(count, 1)))
+    }
+
+    // MARK: Sound
+
+    /// How loud it mostly is, in decibels below full scale, where voices are. Nil without sound.
+    static func loudness(of video: OriginalVideo) async throws -> Double? {
+        guard let track = try await video.asset.loadTracks(withMediaType: .audio).first else { return nil }
+        let reader = try AVAssetReader(asset: video.asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false,
+            AVLinearPCMIsBigEndianKey: false, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1
+        ])
+        guard reader.canAdd(output) else { return nil }
+        reader.add(output)
+        guard reader.startReading() else { return nil }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        // Between 200 and 3400 Hz, so wind on the microphone counts for less.
+        let low = 1 - exp(-2 * Float.pi * 200 / 16_000), high = 1 - exp(-2 * Float.pi * 3400 / 16_000)
+        var slow: Float = 0, band: Float = 0, energy: Float = 0, count = 0, levels: [Double] = []
+        while let sample = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            try sample.dataBuffer?.withContiguousStorage { bytes in
+                for value in bytes.bindMemory(to: Float.self) {
+                    slow += low * (value - slow)
+                    band += high * (value - slow - band)
+                    energy += band * band
+                    count += 1
+                    if count == 640 {
+                        levels.append(10 * log10(Double(energy) / 640 + 1e-12))
+                        (energy, count) = (0, 0)
+                    }
+                }
+            }
+        }
+        return levels.count < 10 ? nil : median(levels)
     }
 
     // MARK: Parts

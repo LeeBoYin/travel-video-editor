@@ -47,10 +47,12 @@ struct Catalog {
         var parts: [Insight.Part] = []
         var title: String?
         var summary: String?
+        var isLoud = false
 
         init(_ insight: Insight? = nil, failed: Bool = false, in range: CMTimeRange? = nil, whole: Bool = true, sport: String? = nil) {
             state = failed ? .failed : insight?.stage == .full ? .done : .waiting
             guard let insight, let range else { return }
+            isLoud = insight.isLoud
             let (start, end) = (range.start.seconds, range.end.seconds)
             // Roads and sky pass for water when filmed from a bike.
             func usable(_ tags: [String]) -> [String] { sport == "cycling" ? tags.filter { $0 != "水" } : tags }

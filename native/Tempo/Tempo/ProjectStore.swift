@@ -70,6 +70,22 @@ final class ProjectStore {
         self.makeDisk = makeDisk
         self.analyzer = analyzer
         analyzer?.changed = { [weak self] in self?.derive() }
+        analyzer?.studied = { [weak self] in self?.quietNoisyShots() }
+    }
+
+    private static let quieting = "吵雜片段只留配樂"
+    /// Told how many shots were muted when analysis finds noisy ones on the storyboard.
+    @ObservationIgnored var didQuiet: (Int) -> Void = { _ in }
+
+    private var noisy: Set<UUID> { Set((analyzer?.insights ?? [:]).filter(\.value.isNoisy).keys) }
+
+    /// One step to undo. Waits while something is being dragged, since the next edit does the same.
+    private func quietNoisyShots() {
+        guard isReady, draftOrigin == nil, gesture == nil else { return }
+        let muted = project.cards.count { $0.quieted == true }
+        edit(Self.quieting) { _ in }
+        let more = project.cards.count { $0.quieted == true } - muted
+        if more > 0 { didQuiet(more) }
     }
 
     /// Analyses what has been added to the clips since.
@@ -595,6 +611,8 @@ final class ProjectStore {
         commitDraft()
         var next = project
         let result = try change(&next)
+        next.respectSound(from: project)
+        next.quiet(noisy)
         guard next != project else { return result }
         let continues = gesture != nil && gesture == self.gesture
         self.gesture = gesture
@@ -652,6 +670,7 @@ final class ProjectStore {
                 store.registerUndo(name, restoring: replaced)
                 var restored = old
                 restored.copyMedia(from: replaced)
+                if name == Self.quieting { restored.keepSound(givenBackFrom: replaced) }
                 store.project = restored
                 store.scheduleSave()
                 store.didRestore?(replaced, restored)

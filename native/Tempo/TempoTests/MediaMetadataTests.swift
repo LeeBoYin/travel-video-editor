@@ -77,7 +77,7 @@ final class MediaMetadataTests: XCTestCase {
         }
         try FileManager.default.createSymbolicLink(at: folder.appending(path: "alias.mov"),
                                                   withDestinationURL: folder.appending(path: "signed.MOV"))
-        XCTAssertEqual(try MediaFolder.files(in: folder).map(\.relativePath),
+        XCTAssertEqual(try MediaFolder.files(in: folder, id: UUID()).map(\.relativePath),
                        ["A.mp4", "B/reference.mp4", "signed.MOV"])
     }
 

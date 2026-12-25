@@ -16,7 +16,7 @@ final class SourcePreviewTests: XCTestCase {
         XCTAssertEqual(edit.mediaRange.start, offset)
         XCTAssertEqual(edit.playbackRange.start, .zero)
 
-        let reader = SourcePreviewReader(folder: folder, file: url, imageLimit: 288)
+        let reader = SourcePreviewReader(file: url, imageLimit: 288)
         let head = try await reader.frame(at: 0, exact: true)
         XCTAssertEqual(head.samplePTS, offset)
         XCTAssertEqual(head.actualTime, .zero)
@@ -36,7 +36,7 @@ final class SourcePreviewTests: XCTestCase {
         // the sample at 3/30, not the next VFR sample at the exclusive end.
         let span = try XCTUnwrap(head.continuousRange)
         let trim = try XCTUnwrap(SlipTrim(playableRange: span, frameCount: 6, startFrame: 6))
-        let trimmed = SourcePreviewReader(folder: folder, file: url, imageLimit: 288, trimRange: span)
+        let trimmed = SourcePreviewReader(file: url, imageLimit: 288, trimRange: span)
         let final = try await trimmed.frame(at: 11 / Double(trim.capacity - 1), exact: true)
         XCTAssertEqual(final.requestedTime, trim.lastFrameTime)
         XCTAssertEqual(final.samplePTS, CMTime(value: 5, timescale: 30))

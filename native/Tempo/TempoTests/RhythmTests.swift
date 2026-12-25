@@ -5,7 +5,7 @@ import XCTest
 final class RhythmTests: XCTestCase {
     /// One kept card per duration in seconds.
     private func board(_ seconds: [Double], rhythm: Rhythm? = nil) -> Project {
-        var project = Project()
+        var project = Project.withTestFolder
         project.merge(seconds.indices.map { MediaFile(url: URL(filePath: "/\($0).mov"), relativePath: "\($0).mov", fileSize: 1) })
         for (index, length) in seconds.enumerated() {
             project.sources[index].playable = [MediaRange(CMTimeRange(start: .zero, duration: CMTime(seconds: length, preferredTimescale: 600)))]

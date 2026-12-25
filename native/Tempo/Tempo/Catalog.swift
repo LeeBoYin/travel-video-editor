@@ -41,7 +41,7 @@ struct Catalog {
         let position = Dictionary(shots.enumerated().compactMap { index, shot in
             segmentOfCard[shot.card].map { ($0, index + 1) }
         }) { first, _ in first }
-        let file = Dictionary(files.map { ($0.relativePath, $0) }) { first, _ in first }
+        let file = Dictionary(files.map { ($0.location, $0) }) { first, _ in first }
         let parts = Dictionary(grouping: project.segments, by: \.source)
 
         for (index, source) in project.sources.sorted(by: { $0.isEarlier(than: $1) }).enumerated() {
@@ -51,8 +51,8 @@ struct Catalog {
             }
             for (part, segment) in ordered.enumerated() {
                 let number = String(format: "%03d", index + 1) + (ordered.count > 1 ? ".\(part + 1)" : "")
-                clips.append(Clip(segment: segment, file: file[source.path],
-                                  name: (source.path as NSString).lastPathComponent, number: number,
+                clips.append(Clip(segment: segment, file: file[source.location],
+                                  name: source.name, number: number,
                                   range: segment.range?.timeRange ?? footage, footage: footage,
                                   isSplit: ordered.count > 1, position: position[segment.id]))
             }

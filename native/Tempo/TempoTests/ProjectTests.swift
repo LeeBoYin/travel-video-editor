@@ -14,7 +14,8 @@ final class ProjectTests: XCTestCase {
     private var root: URL!
     private var folder: URL { root.appending(path: "media") }
     private var support: URL { root.appending(path: "support") }
-    private var file: URL { folder.appending(path: ProjectDisk.fileName) }
+    private var package: URL { root.appending(path: "film.tempo") }
+    private var file: URL { package.appending(path: ProjectDisk.fileName) }
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -34,11 +35,11 @@ final class ProjectTests: XCTestCase {
     }
 
     private func sample() throws -> Project {
-        var project = Project()
+        var project = Project.withTestFolder
         project.merge([media("A/a.mov"), media("b.mp4", size: 2)])
         project.setTrim(try trim(), for: "A/a.mov")
         project.mark(project.segments[1].id, as: .maybe)
-        project.setMusic(.init(name: "song.mp3", path: "Music/song.mp3"), rhythm: nil)
+        project.setMusic(.init(name: "song.mp3", location: .init(folder: testFolder.id, path: "Music/song.mp3")), rhythm: nil)
         return project
     }
 
@@ -49,7 +50,7 @@ final class ProjectTests: XCTestCase {
         project.cards[0].length = .free(MediaTime(CMTime(value: 90_090, timescale: 30_000)))
         let restored = try Project(data: project.encoded())
         XCTAssertEqual(restored, project)
-        let saved = try XCTUnwrap(restored.trims["A/a.mov"])
+        let saved = try XCTUnwrap(restored.shots.first?.trim)
         XCTAssertEqual(saved.sourceRange.start, try trim().sourceRange.start)
         XCTAssertEqual(saved.startFrame, 45)
         project.cards[0].length = .beats(8)
@@ -59,15 +60,15 @@ final class ProjectTests: XCTestCase {
     func testRejectsOtherVersionsAndBrokenReferences() throws {
         let text = String(decoding: try sample().encoded(), as: UTF8.self)
         func load(_ version: Int) throws -> Project {
-            try Project(data: Data(text.replacing("\"schemaVersion\" : 4", with: "\"schemaVersion\" : \(version)").utf8))
+            try Project(data: Data(text.replacing("\"schemaVersion\" : 5", with: "\"schemaVersion\" : \(version)").utf8))
         }
-        XCTAssertNoThrow(try load(4))
-        XCTAssertThrowsError(try load(5)) { XCTAssertEqual($0 as? Project.FormatError, .newer(5)) }
-        XCTAssertThrowsError(try load(3)) { XCTAssertEqual($0 as? Project.FormatError, .unsupported(3)) }
+        XCTAssertNoThrow(try load(5))
+        XCTAssertThrowsError(try load(6)) { XCTAssertEqual($0 as? Project.FormatError, .newer(6)) }
+        XCTAssertThrowsError(try load(4)) { XCTAssertEqual($0 as? Project.FormatError, .unsupported(4)) }
 
         let breaks: [(inout Project) -> Void] = [
             { $0.cards.removeAll() }, { $0.chapters[0].cards = [] }, { $0.arrangement = [] },
-            { $0.sources[0].path = "../outside.mov" }, { $0.segments[0].source = UUID() },
+            { $0.sources[0].location.path = "../outside.mov" }, { $0.folders = [] }, { $0.segments[0].source = UUID() },
             { $0.segments[0].mark = .reject }, { $0.chapters[0].cards += $0.chapters[0].cards },
             { $0.musicGroups[0].chapters = [] }, { $0.cards[0].volume = 2 }
         ]
@@ -86,7 +87,7 @@ final class ProjectTests: XCTestCase {
         project.merge([media("moved/a.mov"), media("b.mp4", size: 2), media("new.mov", size: 3)])
         XCTAssertEqual(project.sources.map(\.path), ["moved/a.mov", "b.mp4", "new.mov"])
         XCTAssertEqual(Array(project.segments.prefix(2)), kept)
-        XCTAssertNotNil(project.trims["moved/a.mov"])
+        XCTAssertNotNil(project.shots.first)
 
         project.merge([media("x/a.mov"), media("y/a.mov"), media("b.mp4", size: 2), media("new.mov", size: 3)])
         XCTAssertEqual(project.sources.first?.path, "moved/a.mov")
@@ -95,7 +96,7 @@ final class ProjectTests: XCTestCase {
     }
 
     func testMarkingMovesCardsOnAndOffTheBoardOnce() throws {
-        var project = Project()
+        var project = Project.withTestFolder
         project.merge([media("a.mov"), media("b.mov")])
         let (a, b) = (project.segments[0].id, project.segments[1].id)
         project.mark(a, as: .keep)
@@ -108,7 +109,7 @@ final class ProjectTests: XCTestCase {
     }
 
     func testSongWrapsAndUnwrapsChapters() throws {
-        var project = Project()
+        var project = Project.withTestFolder
         let plain = project
         project.setMusic(.init(name: "one"), rhythm: nil)
         project.setMusic(.init(name: "two"), rhythm: nil)
@@ -123,24 +124,25 @@ final class ProjectTests: XCTestCase {
 
     func testSaveKeepsPreviousVersionAndAtMostFiveSnapshots() async throws {
         var project = try sample()
+        try await ProjectDisk(package: package, support: support).create(project)
         for index in 0..<7 {
             project.cards[0].volume = Double(index) / 10
             // A new instance starts a new session, which takes a snapshot.
-            let disk = ProjectDisk(folder: folder, support: support)
+            let disk = ProjectDisk(package: package, support: support)
             _ = try await disk.load()
             try await disk.save(project)
         }
         XCTAssertEqual(try Project(data: Data(contentsOf: file)), project)
-        let previous = try Project(data: Data(contentsOf: folder.appending(path: ProjectDisk.previousName)))
+        let previous = try Project(data: Data(contentsOf: package.appending(path: ProjectDisk.previousName)))
         XCTAssertEqual(previous.cards[0].volume, 0.5)
         let snapshots = try FileManager.default.subpathsOfDirectory(atPath: support.path).filter { $0.hasSuffix(".json") }
         XCTAssertEqual(snapshots.count, 5)
     }
 
     func testDamagedFileOffersVersionsAndIsSetAside() async throws {
-        let disk = ProjectDisk(folder: folder, support: support)
+        let disk = ProjectDisk(package: package, support: support)
         var project = try sample()
-        try await disk.save(project)
+        try await disk.create(project)
         project.cards[0].muted = true
         try await disk.save(project)
         let garbage = Data("{\"schemaVersion\" : 4".utf8)
@@ -152,14 +154,14 @@ final class ProjectTests: XCTestCase {
         XCTAssertFalse(candidate.project.cards[0].muted)
         try await disk.recover(with: candidate.project)
         XCTAssertEqual(try Project(data: Data(contentsOf: file)), candidate.project)
-        let aside = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains("damaged") }
-        XCTAssertEqual(try aside.map { try Data(contentsOf: folder.appending(path: $0)) }, [garbage])
+        let aside = try FileManager.default.contentsOfDirectory(atPath: package.path).filter { $0.contains("damaged") }
+        XCTAssertEqual(try aside.map { try Data(contentsOf: package.appending(path: $0)) }, [garbage])
     }
 
     func testNeverOverwritesNewerVersionOrOutsideChange() async throws {
-        let disk = ProjectDisk(folder: folder, support: support)
+        let disk = ProjectDisk(package: package, support: support)
         var project = try sample()
-        try await disk.save(project)
+        try await disk.create(project)
         let outside = Data(String(decoding: try project.encoded(), as: UTF8.self).replacing("0.3", with: "0.4").utf8)
         try outside.write(to: file)
         project.cards[0].muted = true
@@ -182,8 +184,8 @@ final class ProjectTests: XCTestCase {
     private func makeStore() throws -> (ProjectStore, UndoManager, UserDefaults) {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent))
         let support = self.support
-        let store = ProjectStore(bookmarks: FolderBookmarks(defaults: defaults)) {
-            ProjectDisk(folder: $0, support: support)
+        let store = ProjectStore(bookmarks: Bookmarks(defaults: defaults)) {
+            ProjectDisk(package: $0, support: support)
         }
         let undo = UndoManager()
         undo.groupsByEvent = false
@@ -196,7 +198,10 @@ final class ProjectTests: XCTestCase {
         try Data("x".utf8).write(to: folder.appending(path: "a.mov"))
         let (store, undo, defaults) = try makeStore()
         defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
-        await store.open(folder)
+        await store.create(at: package)
+        undo.beginUndoGrouping()
+        await store.add([folder])
+        undo.endUndoGrouping()
         let opened = store.project
         XCTAssertEqual(opened.sources.count, 1)
 
@@ -226,7 +231,7 @@ final class ProjectTests: XCTestCase {
         XCTAssertEqual(store.saveState, .saved)
 
         let (second, _, _) = try makeStore()
-        await second.open(folder)
+        await second.open(package)
         XCTAssertEqual(second.project, final)
         XCTAssertEqual(second.saveState, .saved)
     }
@@ -236,19 +241,156 @@ final class ProjectTests: XCTestCase {
         try Data("x".utf8).write(to: folder.appending(path: "a.mov"))
         let (store, _, defaults) = try makeStore()
         defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
-        await store.open(folder)
+        await store.create(at: package)
+        await store.add([folder])
         await store.flush()
         let manager = FileManager.default
-        try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
-        defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: package.path)
+        defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: package.path) }
         let id = store.project.segments[0].id
         store.edit("留用") { $0.mark(id, as: .keep) }
         await store.flush()
         guard case .failed = store.saveState else { return XCTFail("應顯示未儲存") }
         XCTAssertEqual(store.project.cards.count, 1)
-        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: package.path)
         await store.flush()
         XCTAssertEqual(store.saveState, .saved)
         XCTAssertEqual(try Project(data: Data(contentsOf: file)).cards.count, 1)
+    }
+
+    // MARK: Folders
+
+    private func write(_ text: String, _ path: String) throws {
+        let url = root.appending(path: path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+
+    @MainActor
+    func testFoldersKeepSameNamedFilesApartAndCountOverlapsOnce() async throws {
+        try write("mine", "trip/day1/IMG_1.MOV")
+        try write("theirs", "trip/day2/IMG_1.MOV")
+        try write("third", "trip/IMG_3.MOV")
+        let (store, _, defaults) = try makeStore()
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        await store.create(at: package)
+        await store.add([root.appending(path: "trip/day1"), root.appending(path: "trip/day2")])
+        XCTAssertEqual(store.project.sources.map(\.path), ["IMG_1.MOV", "IMG_1.MOV"])
+        let texts = try store.catalog.clips.map { try String(contentsOf: XCTUnwrap($0.file).url, encoding: .utf8) }
+        XCTAssertEqual(Set(texts), ["mine", "theirs"])
+
+        // The folder around them adds only what is new, and a folder inside adds nothing.
+        await store.add([root.appending(path: "trip")])
+        XCTAssertEqual(store.project.sources.map(\.path), ["IMG_1.MOV", "IMG_1.MOV", "IMG_3.MOV"])
+        XCTAssertNil(store.problem)
+        await store.add([root.appending(path: "trip/day1")])
+        XCTAssertEqual(store.project.folders.count, 3)
+        XCTAssertNotNil(store.problem)
+
+        let final = store.project
+        await store.flush()
+        let (second, _, _) = try makeStore()
+        await second.open(package)
+        XCTAssertEqual(second.project, final)
+        XCTAssertEqual(second.files.count, 3)
+    }
+
+    @MainActor
+    func testAddingAFolderCanBeUndone() async throws {
+        try write("x", "media/a.mov")
+        let (store, undo, defaults) = try makeStore()
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        await store.create(at: package)
+        let empty = store.project
+        undo.beginUndoGrouping()
+        await store.add([folder])
+        undo.endUndoGrouping()
+        XCTAssertEqual(store.catalog.clips.count, 1)
+        undo.undo()
+        XCTAssertEqual(store.project, empty)
+        undo.beginUndoGrouping()
+        await store.add([folder])
+        undo.endUndoGrouping()
+        XCTAssertNil(store.problem)
+        XCTAssertNotNil(store.catalog.clips.first?.file)
+    }
+
+    @MainActor
+    func testMissingFolderKeepsItsEditsUntilRelinked() async throws {
+        try write("one", "media/a.mov")
+        try write("two two", "other/b.mov")
+        let (store, _, defaults) = try makeStore()
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        await store.create(at: package)
+        await store.add([folder, root.appending(path: "other")])
+        let first = store.project.segments[0].id
+        store.edit("備用") { $0.mark(first, as: .maybe) }
+        await store.flush()
+        let saved = store.project
+
+        // Another Mac has no permissions yet.
+        defaults.removePersistentDomain(forName: root.lastPathComponent)
+        let (second, _, _) = try makeStore()
+        await second.open(package)
+        XCTAssertEqual(second.project, saved)
+        XCTAssertEqual(second.missingFolders.map(\.name), ["media", "other"])
+        XCTAssertTrue(second.catalog.clips.allSatisfy { $0.file == nil })
+
+        let missing = second.missingFolders[0]
+        await second.relink(missing, to: root.appending(path: "other"))
+        XCTAssertNotNil(second.problem)
+        XCTAssertEqual(second.missingFolders.count, 2)
+
+        let moved = root.appending(path: "disk2/renamed")
+        try FileManager.default.createDirectory(at: moved.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: folder, to: moved)
+        await second.relink(missing, to: moved)
+        XCTAssertNil(second.problem)
+        XCTAssertEqual(second.missingFolders.map(\.name), ["other"])
+        XCTAssertEqual(second.catalog.clip(first)?.mark, .maybe)
+        XCTAssertNotNil(second.catalog.clip(first)?.file)
+        XCTAssertEqual(second.project.sources.map(\.id), saved.sources.map(\.id))
+
+        // Adding the other one as if it were new finds the same files and forgets the lost folder.
+        await second.add([root.appending(path: "other")])
+        XCTAssertEqual(second.project.sources.map(\.id), saved.sources.map(\.id))
+        XCTAssertEqual(second.project.folders.count, 2)
+        XCTAssertTrue(second.missingFolders.isEmpty)
+    }
+
+    @MainActor
+    func testRenamedPackageKeepsSavingAndMediaIsNeverWrittenTo() async throws {
+        try write("x", "media/a.mov")
+        try write("old", "media/tempo-project.json")
+        let manager = FileManager.default
+        let before = try manager.subpathsOfDirectory(atPath: folder.path)
+        let (store, _, defaults) = try makeStore()
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        await store.create(at: package)
+        await store.add([folder])
+        await store.flush()
+
+        let renamed = root.appending(path: "北海道.tempo")
+        try manager.moveItem(at: package, to: renamed)
+        let id = store.project.segments[0].id
+        store.edit("留用") { $0.mark(id, as: .reject) }
+        await store.flush()
+        XCTAssertEqual(store.saveState, .saved)
+        XCTAssertEqual(store.name, "北海道")
+        XCTAssertFalse(manager.fileExists(atPath: package.path))
+        let saved = try Project(data: Data(contentsOf: renamed.appending(path: ProjectDisk.fileName)))
+        XCTAssertEqual(saved, store.project)
+
+        XCTAssertEqual(try manager.subpathsOfDirectory(atPath: folder.path), before)
+        XCTAssertEqual(try String(contentsOf: folder.appending(path: "tempo-project.json"), encoding: .utf8), "old")
+
+        // Autosave would write among the footage.
+        await store.add([root])
+        XCTAssertNotNil(store.problem)
+        XCTAssertEqual(store.project.folders.count, 1)
+
+        await store.create(at: renamed)
+        XCTAssertNotNil(store.problem)
+        XCTAssertEqual(store.project, saved)
     }
 }

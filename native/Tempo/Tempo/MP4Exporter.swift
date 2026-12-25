@@ -3,7 +3,8 @@ import VideoToolbox
 
 /// Captured before showing the save panel. Never consult the live player during an export.
 struct ExportSnapshot {
-    let folder: URL
+    /// Keeps the footage readable when another project is opened during the export.
+    let access: [MediaFolderAccess]
     let shots: [TimelineShot]
     let soundtrack: Soundtrack
     let effects: RenderPlan.Effects
@@ -30,7 +31,7 @@ enum MP4Exporter {
                        progress: @escaping @Sendable (Double) -> Void) async throws {
         let manager = FileManager.default
         let music = [snapshot.soundtrack.url].compactMap { $0 }
-        let access = ([snapshot.folder, destination] + music).map(MediaFolderAccess.init)
+        let access = snapshot.access + ([destination] + music).map(MediaFolderAccess.init)
         defer { withExtendedLifetime(access) {} }
         try Task.checkCancellation()
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4",

@@ -22,7 +22,6 @@ struct TrialSelection {
 }
 
 struct TrialClipCard: View {
-    let folder: URL
     let clip: Catalog.Clip
     let selected: Bool
     let select: (Double) -> Void
@@ -72,7 +71,7 @@ struct TrialClipCard: View {
         .padding(.vertical, 4)
         .onAppear {
             guard let file = clip.file else { return }
-            preview.select(SourcePreviewReader(folder: folder, media: file, imageLimit: 360, window: clip.range))
+            preview.select(SourcePreviewReader(media: file, imageLimit: 360, window: clip.range))
         }
         .onDisappear {
             preview.close()
@@ -82,7 +81,6 @@ struct TrialClipCard: View {
 }
 
 struct TrialPreviewView: View {
-    let folder: URL
     let selection: TrialSelection
     let trim: SlipTrim?
     let sequence: [TimelineShot]
@@ -115,7 +113,7 @@ struct TrialPreviewView: View {
                         Text("交叉淡化每側需 \(need) 格 · 前餘 \(current.startFrame) 格，後餘 \(current.maxStartFrame - current.startFrame) 格")
                             .font(.caption)
                     }
-                    SlipEditor(folder: folder, file: selection.file.url, trim: current, save: setTrim, end: endTrim)
+                    SlipEditor(file: selection.file.url, trim: current, save: setTrim, end: endTrim)
                     Button("回到原檔預覽") { editing = false }
                 } else {
                     HStack {
@@ -140,13 +138,13 @@ struct TrialPreviewView: View {
         }
         .sheet(isPresented: $showingCut) {
             VStack {
-                TimelineView(folder: folder, shots: sequence, soundtrack: $soundtrack,
+                TimelineView(shots: sequence, soundtrack: $soundtrack,
                              effects: $effects, initialPreview: position)
                 Button("回到試剪") { showingCut = false }.keyboardShortcut(.cancelAction)
             }.padding(.bottom).frame(minWidth: 660, minHeight: 560)
         }
         .onAppear {
-            preview.select(SourcePreviewReader(folder: folder, file: selection.file.url, imageLimit: 1920),
+            preview.select(SourcePreviewReader(file: selection.file.url, imageLimit: 1920),
                            at: selection.fraction)
         }
         .onChange(of: selection.id) {
@@ -232,7 +230,6 @@ private struct SourceFrameSurface: View {
 }
 
 private struct SlipEditor: View {
-    let folder: URL
     let file: URL
     let trim: SlipTrim
     let save: (SlipTrim) -> Void
@@ -314,7 +311,7 @@ private struct SlipEditor: View {
         }
         .onAppear {
             focused = true
-            let reader = SourcePreviewReader(folder: folder, file: file, imageLimit: 960,
+            let reader = SourcePreviewReader(file: file, imageLimit: 960,
                                              trimRange: trim.playableRange)
             head.select(reader, at: fraction(trim.startFrame))
             tail.select(reader, at: fraction(trim.startFrame + trim.frameCount - 1))

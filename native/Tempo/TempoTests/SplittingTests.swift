@@ -7,8 +7,8 @@ final class SplittingTests: XCTestCase {
     private func range(_ start: Double, _ end: Double) -> CMTimeRange { CMTimeRange(start: time(start), end: time(end)) }
 
     private func sample(_ mark: Project.Mark = .unreviewed) -> (Project, UUID) {
-        var project = Project()
-        let source = Project.Source(path: "a.mov", fileSize: 1, playable: [MediaRange(range(0, 20))])
+        var project = Project.withTestFolder
+        let source = Project.Source(location: .init(folder: testFolder.id, path: "a.mov"), fileSize: 1, playable: [MediaRange(range(0, 20))])
         project.sources = [source]
         project.segments = [.init(source: source.id)]
         let id = project.segments[0].id
@@ -131,7 +131,7 @@ final class SplittingTests: XCTestCase {
         XCTAssertEqual(project.joinProblem([a, b]), .manyUses)
         XCTAssertThrowsError(try project.join([a, b]))
 
-        let other = Project.Source(path: "b.mov", playable: [MediaRange(range(0, 5))])
+        let other = Project.Source(location: .init(folder: testFolder.id, path: "b.mov"), playable: [MediaRange(range(0, 5))])
         project.sources.append(other)
         project.segments.append(.init(source: other.id))
         XCTAssertEqual(project.joinProblem([a, project.segments.last!.id]), .otherSource)

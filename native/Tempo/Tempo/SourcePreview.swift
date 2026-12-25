@@ -28,40 +28,36 @@ protocol SourcePreviewReading: Sendable {
     func frame(at fraction: Double, exact: Bool) async throws -> SourcePreviewFrame
 }
 
-/// Work on the original asset off the UI actor. The folder stays readable
-/// until the last in-flight operation releases its reader.
+/// Work on the original asset off the UI actor.
 actor SourcePreviewReader: SourcePreviewReading {
-    private let folder: URL
     private let file: URL
     private let imageLimit: CGFloat
     private let trimRange: CMTimeRange?
     private let window: CMTimeRange?
     private let proxy: MediaFile?
-    private var access: MediaFolderAccess?
     private var original: OriginalVideo?
 
-    init(folder: URL, file: URL, imageLimit: CGFloat, trimRange: CMTimeRange? = nil) {
-        self.init(folder: folder, file: file, imageLimit: imageLimit, trimRange: trimRange, window: nil, proxy: nil)
+    init(file: URL, imageLimit: CGFloat, trimRange: CMTimeRange? = nil) {
+        self.init(file: file, imageLimit: imageLimit, trimRange: trimRange, window: nil, proxy: nil)
     }
 
     /// Fractions cover only `window`. Approximate frames may come from the camera's proxy, exact ones never do.
-    init(folder: URL, media: MediaFile, imageLimit: CGFloat, window: CMTimeRange?) {
-        self.init(folder: folder, file: media.url, imageLimit: imageLimit, trimRange: nil, window: window,
+    init(media: MediaFile, imageLimit: CGFloat, window: CMTimeRange?) {
+        self.init(file: media.url, imageLimit: imageLimit, trimRange: nil, window: window,
                   proxy: media.proxy == nil ? nil : media)
     }
 
     /// Fractions count the output frames of an unbroken part, from its first to its last.
-    init(folder: URL, media: MediaFile, imageLimit: CGFloat, trimRange: CMTimeRange) {
-        self.init(folder: folder, file: media.url, imageLimit: imageLimit, trimRange: trimRange, window: nil,
+    init(media: MediaFile, imageLimit: CGFloat, trimRange: CMTimeRange) {
+        self.init(file: media.url, imageLimit: imageLimit, trimRange: trimRange, window: nil,
                   proxy: media.proxy == nil ? nil : media)
     }
 
-    private init(folder: URL, file: URL, imageLimit: CGFloat, trimRange: CMTimeRange?, window: CMTimeRange?,
+    private init(file: URL, imageLimit: CGFloat, trimRange: CMTimeRange?, window: CMTimeRange?,
                  proxy: MediaFile?) {
         self.trimRange = trimRange
         self.window = window
         self.proxy = proxy
-        self.folder = folder
         self.file = file
         self.imageLimit = imageLimit
     }
@@ -72,7 +68,6 @@ actor SourcePreviewReader: SourcePreviewReading {
         if let original {
             video = original
         } else {
-            if access == nil { access = MediaFolderAccess(folder) }
             video = try await VideoCache.shared.video(at: file)
             try Task.checkCancellation()
             original = video

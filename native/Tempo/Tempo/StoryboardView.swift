@@ -44,7 +44,6 @@ struct WorkspaceView: View {
         .background(Theme.workspace)
         .foregroundStyle(Theme.text)
         .background(KeyMonitor(handle: handle))
-        .onChange(of: reviewer.store.folder) { reviewer.reset() }
         .onChange(of: reviewer.store.catalog.clips) { reviewer.refresh() }
         .onChange(of: reviewer.store.catalog.shots) {
             reviewer.syncFraming()
@@ -248,7 +247,7 @@ private struct Inspector: View {
             } else {
                 Text(shots.count == 1 ? "#\(catalog.clip(ofCard: cards[0])?.number ?? "")" : "已選 \(shots.count) 段").font(.headline)
                 if shots.count == 1 {
-                    Text((shots[0].source.path as NSString).lastPathComponent)
+                    Text(shots[0].source.name)
                         .font(.caption).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 row(shots.count == 1 ? "長度" : "合計", total(shots))

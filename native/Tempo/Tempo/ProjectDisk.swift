@@ -2,10 +2,10 @@ import CryptoKit
 import Foundation
 import os
 
-/// Reads and writes one project file. Every write is checked before it replaces the previous one.
+/// Reads and writes one project package. Every write is checked before it replaces the previous one.
 actor ProjectDisk {
-    static let fileName = "tempo-project.json"
-    static let previousName = "tempo-project.previous.json"
+    static let fileName = "project.json"
+    static let previousName = "previous.json"
 
     struct Candidate: Identifiable, Equatable {
         let url: URL
@@ -15,42 +15,55 @@ actor ProjectDisk {
     }
 
     enum Loaded {
-        case empty
         case project(Project)
         /// The main file is damaged or gone. Nothing is replaced until the user chooses.
         case damaged(reason: String, candidates: [Candidate])
     }
 
     enum DiskError: LocalizedError {
-        case changedOutside
+        case changedOutside, missing
 
-        var errorDescription: String? { "專案檔已被其他程式或另一台 Mac 更改，Tempo 沒有覆寫它。" }
+        var errorDescription: String? {
+            switch self {
+            case .changedOutside: "專案檔已被其他程式或另一台 Mac 更改，Tempo 沒有覆寫它。"
+            case .missing: "找不到專案檔，可能被移動或刪除了。"
+            }
+        }
     }
 
     private static let snapshotLimit = 5
     private static let snapshotInterval: TimeInterval = 600
     private static let logger = Logger(subsystem: "local.tempo.Tempo", category: "Project")
 
-    private let file: URL
-    private let previous: URL
+    private var package: URL
+    private var file: URL { package.appending(path: Self.fileName) }
+    private var previous: URL { package.appending(path: Self.previousName) }
     private let snapshots: URL
     private let manager = FileManager.default
     /// The bytes Tempo last read or wrote. Anything else on disk came from outside.
     private var known: Data?
     private var lastSnapshot = Date.distantPast
 
-    init(folder: URL, support: URL = .applicationSupportDirectory.appending(path: "Tempo/Snapshots")) {
-        file = folder.appending(path: Self.fileName)
-        previous = folder.appending(path: Self.previousName)
-        let key = SHA256.hash(data: Data(folder.standardizedFileURL.path.utf8)).prefix(12)
+    init(package: URL, support: URL = .applicationSupportDirectory.appending(path: "Tempo/Snapshots")) {
+        self.package = package
+        let key = SHA256.hash(data: Data(package.standardizedFileURL.path.utf8)).prefix(12)
         snapshots = support.appending(path: key.map { String(format: "%02x", $0) }.joined())
     }
 
+    /// Fails when something with this name already exists.
+    func create(_ project: Project) throws {
+        try manager.createDirectory(at: package, withIntermediateDirectories: false)
+        try save(project)
+    }
+
+    /// The user renamed or moved the package while it was open.
+    func follow(to package: URL) { self.package = package }
+
     func load() throws -> Loaded {
         known = nil
+        guard manager.fileExists(atPath: package.path) else { throw DiskError.missing }
         guard manager.fileExists(atPath: file.path) else {
-            guard manager.fileExists(atPath: previous.path) else { return .empty }
-            return .damaged(reason: "找不到專案檔，但有上一份版本。", candidates: candidates())
+            return .damaged(reason: "專案檔裡沒有內容。", candidates: candidates())
         }
         let data = try Data(contentsOf: file)
         do {
@@ -70,7 +83,7 @@ actor ProjectDisk {
         if manager.fileExists(atPath: file.path) {
             let stamp = Date.now.formatted(.iso8601.timeSeparator(.omitted))
             try manager.moveItem(at: file, to: file.deletingLastPathComponent()
-                .appending(path: "tempo-project.damaged-\(stamp).json"))
+                .appending(path: "damaged-\(stamp).json"))
         }
         known = nil
         try save(project)
@@ -78,6 +91,7 @@ actor ProjectDisk {
 
     func save(_ project: Project) throws {
         let data = try project.encoded()
+        guard manager.fileExists(atPath: package.path) else { throw DiskError.missing }
         let current = manager.fileExists(atPath: file.path) ? try Data(contentsOf: file) : nil
         if data == current {
             known = data
@@ -86,7 +100,7 @@ actor ProjectDisk {
         // A deleted file is safe to recreate. Different content is not ours to replace.
         if let current, current != known { throw DiskError.changedOutside }
 
-        // Same volume as the media, so the final swap is atomic.
+        // The system picks a place from which the final swap is atomic.
         let directory = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                         appropriateFor: file, create: true)
         defer { try? manager.removeItem(at: directory) }

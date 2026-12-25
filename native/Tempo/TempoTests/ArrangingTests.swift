@@ -7,10 +7,10 @@ final class ArrangingTests: XCTestCase {
 
     /// Kept clips shot one minute apart.
     private func film(_ seconds: [Double], bpm: Double? = nil) -> Project {
-        var project = Project()
+        var project = Project.withTestFolder
         for (index, length) in seconds.enumerated() {
             let range = MediaRange(CMTimeRange(start: time(0), end: time(length)))
-            let source = Project.Source(path: "\(index).mov", fileSize: 1, playable: [range],
+            let source = Project.Source(location: .init(folder: testFolder.id, path: "\(index).mov"), fileSize: 1, playable: [range],
                                         captured: Date(timeIntervalSince1970: Double(index) * 60))
             project.sources.append(source)
             project.segments.append(.init(source: source.id))

@@ -12,6 +12,7 @@ extension CMTime {
 /// Video-only timeline. Source ranges use the asset playback timeline after
 /// track edits. Output frames are zero-based at 60/1.
 struct RenderPlan {
+    /// The full path of the file.
     typealias SourceID = String
 
     static let renderSize = CGSize(width: 3840, height: 2160)

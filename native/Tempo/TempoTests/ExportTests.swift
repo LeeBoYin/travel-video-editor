@@ -12,7 +12,7 @@ final class ExportTests: XCTestCase {
         try await writeTestClip(to: first, sampleTicks: [0, 1, 3, 6, 7])
         try await writeTestClip(to: second, portrait: true)
         let files = [first, second].map { MediaFile(url: $0, relativePath: $0.lastPathComponent) }
-        let snapshot = ExportSnapshot(folder: folder, files: files, trims: [:], soundtrack: .init(),
+        let snapshot = ExportSnapshot(files: files, trims: [:], soundtrack: .init(),
                                       effects: .init(dissolveFrames: 30, fadeIn: true, fadeOut: true))
         let timeline = try await snapshot.timeline()
         XCTAssertTrue(timeline.plan.dissolveCuts.isEmpty)
@@ -45,7 +45,7 @@ final class ExportTests: XCTestCase {
             let files = names.map { MediaFile(url: $0, relativePath: $0.lastPathComponent) }
             let trim = try XCTUnwrap(SlipTrim(playableRange: loaded.playableTimeRanges[0], frameCount: 30, startFrame: 20))
             let trims = Dictionary(uniqueKeysWithValues: [plain, bright].map { ($0, trim) })
-            let snapshot = ExportSnapshot(folder: folder, files: files, trims: trims, soundtrack: .init(),
+            let snapshot = ExportSnapshot(files: files, trims: trims, soundtrack: .init(),
                                           effects: .init(dissolveFrames: Int64(dissolve)))
             let destination = folder.appendingPathComponent(UUID().uuidString + ".mp4")
             try await MP4Exporter.export(snapshot, to: destination) { _ in }
@@ -53,7 +53,7 @@ final class ExportTests: XCTestCase {
             XCTAssertEqual(plan.dissolveCuts.isEmpty, dissolve == 0)
             let light = try await brightness(of: destination)
             XCTAssertEqual(light.count, Int(plan.frameCount))
-            for segment in plan.segments where segment.sourceID == "bright.mov" {
+            for segment in plan.segments where segment.sourceID == bright.path {
                 let range = Int(segment.outputFrames.lowerBound)..<Int(segment.outputFrames.upperBound)
                 for frame in range { XCTAssertEqual(light[frame], light[range.upperBound - 1], accuracy: 6, "\(names.count) \(frame)") }
             }
@@ -89,7 +89,7 @@ final class ExportTests: XCTestCase {
         let source = folder.appendingPathComponent("clip.mov")
         let destination = folder.appendingPathComponent("result.mp4")
         try await writeTestClip(to: source)
-        let snapshot = ExportSnapshot(folder: folder, files: [.init(url: source, relativePath: "clip.mov")],
+        let snapshot = ExportSnapshot(files: [.init(url: source, relativePath: "clip.mov")],
                                       trims: [:], soundtrack: .init(), effects: .init())
         let external = Data("saved by another process".utf8)
         do {
@@ -112,8 +112,7 @@ final class ExportTests: XCTestCase {
         try writeMusic(to: music)
         let playable = CMTimeRange(start: .zero, duration: CMTime(value: 8, timescale: 30))
         let trim = try XCTUnwrap(SlipTrim(playableRange: playable, frameCount: 12, startFrame: 2))
-        let snapshot = ExportSnapshot(folder: folder,
-                                      files: [.init(url: source, relativePath: source.lastPathComponent)],
+        let snapshot = ExportSnapshot(files: [.init(url: source, relativePath: source.lastPathComponent)],
                                       trims: [source: trim], soundtrack: .init(url: music), effects: .init())
 
         try await MP4Exporter.export(snapshot, to: destination, progress: { _ in })
@@ -180,8 +179,7 @@ final class ExportTests: XCTestCase {
         let destination = folder.appendingPathComponent("output.mp4")
         let invalidSource = folder.appendingPathComponent("unreadable.mov")
         try Data("invalid video".utf8).write(to: invalidSource)
-        let snapshot = ExportSnapshot(folder: folder,
-                                      files: [.init(url: invalidSource, relativePath: invalidSource.lastPathComponent)],
+        let snapshot = ExportSnapshot(files: [.init(url: invalidSource, relativePath: invalidSource.lastPathComponent)],
                                       trims: [:], soundtrack: .init(), effects: .init())
 
         do {
@@ -200,7 +198,7 @@ final class ExportTests: XCTestCase {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let destination = folder.appendingPathComponent("output.mp4")
-        let snapshot = ExportSnapshot(folder: folder, files: [], trims: [:],
+        let snapshot = ExportSnapshot(files: [], trims: [:],
                                       soundtrack: .init(), effects: .init())
         let operation = ControlledExport()
         let controller = ExportController(operation: { _, _, progress in

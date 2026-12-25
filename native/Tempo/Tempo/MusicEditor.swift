@@ -267,7 +267,7 @@ private struct MusicChangePreview: View {
                 .foregroundStyle(.secondary)
                 List(shots, id: \.card) { shot in
                     HStack {
-                        Text(shot.source.path).lineLimit(1).truncationMode(.middle)
+                        Text(shot.source.name).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Text("\(old[shot.card].map { seconds([$0]) } ?? "–") → \(seconds([shot])) 秒")
                         Text(name(shot)).frame(width: 64, alignment: .trailing)

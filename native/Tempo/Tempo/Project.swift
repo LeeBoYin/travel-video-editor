@@ -1,21 +1,36 @@
 import CoreMedia
 import Foundation
 
-/// The edit decisions of one film, saved as `tempo-project.json` beside the media (schema v4).
+/// The edit decisions of one film (schema v5). The media stays in its folders and is never written to.
 /// Value semantics keep undo, saving and validation on the same data.
 struct Project: Codable, Equatable {
-    static let currentVersion = 4
+    static let currentVersion = 5
 
     enum Mark: String, Codable { case unreviewed, keep, maybe, reject }
 
+    /// A folder of footage. Where it is belongs to this Mac, so only its name is saved.
+    struct Folder: Codable, Equatable, Identifiable {
+        var id = UUID()
+        var name: String
+    }
+
+    /// Two folders may hold files with the same path, so a path alone does not identify a file.
+    struct Location: Codable, Hashable {
+        var folder: UUID
+        var path: String
+    }
+
     struct Source: Codable, Equatable, Identifiable {
         var id = UUID()
-        var path: String
+        var location: Location
         var fileSize: Int64?
         /// Uninterrupted spans in asset playback time. Nil until the media has been read.
         var playable: [MediaRange]?
         /// Shooting time in whole seconds. Decides the order in the library and on an automatic board.
         var captured: Date?
+
+        var path: String { location.path }
+        var name: String { (path as NSString).lastPathComponent }
     }
 
     /// A separately reviewable part of a source. Splitting adds segments, never files.
@@ -57,8 +72,8 @@ struct Project: Codable, Equatable {
     struct Track: Codable, Equatable, Identifiable {
         var id = UUID()
         var name: String
-        /// Relative to the media folder. Nil means outside it, found through a bookmark on this Mac.
-        var path: String?
+        /// Nil means outside every folder of the project, found through a bookmark on this Mac.
+        var location: Location?
         var volume = 1.0
     }
 
@@ -75,6 +90,7 @@ struct Project: Codable, Equatable {
 
     var schemaVersion = currentVersion
     var id = UUID()
+    var folders: [Folder] = []
     var sources: [Source] = []
     var segments: [Segment] = []
     var cards: [Card] = []
@@ -219,8 +235,11 @@ extension Project {
             try require(ids.count == items.count, "\(name)重複")
             return ids
         }
-        func inFolder(_ path: String) -> Bool {
-            !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/").contains("..")
+        let folderIDs = try unique(folders, "素材資料夾")
+        func inFolder(_ location: Location) -> Bool {
+            let path = location.path
+            return folderIDs.contains(location.folder) && !path.isEmpty && !path.hasPrefix("/")
+                && !path.split(separator: "/").contains("..")
         }
         func valid(_ range: MediaRange) -> Bool { range.start.time < range.end.time }
         func positive(_ length: Length?) -> Bool {
@@ -238,8 +257,8 @@ extension Project {
         let groupIDs = try unique(musicGroups, "配樂群組")
         _ = try unique(musicGroups.flatMap(\.tracks), "歌曲")
 
-        try require(Set(sources.map(\.path)).count == sources.count, "來源路徑重複")
-        try require(sources.allSatisfy { inFolder($0.path) && ($0.playable ?? []).allSatisfy(valid) }, "來源無效")
+        try require(Set(sources.map(\.location)).count == sources.count, "來源路徑重複")
+        try require(sources.allSatisfy { inFolder($0.location) && ($0.playable ?? []).allSatisfy(valid) }, "來源無效")
         try require(segments.allSatisfy { sourceIDs.contains($0.source) && ($0.range.map(valid) ?? true) }, "子素材無效")
         for parts in Dictionary(grouping: segments, by: \.source).values where parts.count > 1 {
             let ranges = parts.compactMap { $0.range?.timeRange }.sorted { $0.start < $1.start }
@@ -262,13 +281,18 @@ extension Project {
         arrangedChapters += musicGroups.flatMap(\.chapters)
         try require(arrangedChapters.count == chapterIDs.count && Set(arrangedChapters) == chapterIDs, "章節與片序不符")
         try require(arrangedGroups.count == groupIDs.count && Set(arrangedGroups) == groupIDs, "配樂群組與片序不符")
-        try require(musicGroups.flatMap(\.tracks).allSatisfy { ($0.path.map(inFolder) ?? true)
+        try require(musicGroups.flatMap(\.tracks).allSatisfy { ($0.location.map(inFolder) ?? true)
             && (0...1).contains($0.volume) }, "歌曲無效")
         try require(musicGroups.compactMap(\.rhythm).allSatisfy(\.isValid), "節奏無效")
     }
 }
 
 extension Project.Source {
+    /// The same file, wherever it is now.
+    func matches(_ file: MediaFile) -> Bool {
+        fileSize != nil && file.fileSize == fileSize && file.url.lastPathComponent == name
+    }
+
     func isEarlier(than other: Self) -> Bool {
         let (a, b) = (captured ?? .distantFuture, other.captured ?? .distantFuture)
         return a == b ? path.utf8.lexicographicallyPrecedes(other.path.utf8) : a < b
@@ -278,37 +302,39 @@ extension Project.Source {
 // MARK: - Edits
 
 extension Project {
-    /// Adds new files as unreviewed and follows files that moved inside the folder.
+    /// Adds new files as unreviewed and follows files that moved, also to another folder.
     /// Missing sources stay, with their edits, until the user relinks them.
     mutating func merge(_ files: [MediaFile]) {
-        let found = Set(files.map(\.relativePath))
-        let known = Set(sources.map(\.path))
-        var fresh = files.filter { !known.contains($0.relativePath) }
-        let missing = sources.indices.filter { !found.contains(sources[$0].path) }
+        let found = Set(files.map(\.location))
+        let known = Set(sources.map(\.location))
+        var fresh = files.filter { !known.contains($0.location) }
+        let missing = sources.indices.filter { !found.contains(sources[$0].location) }
 
-        func matches(_ file: MediaFile, _ source: Source) -> Bool {
-            guard let size = source.fileSize else { return false }
-            return file.fileSize == size && file.url.lastPathComponent == (source.path as NSString).lastPathComponent
-        }
         // Relink only one-to-one matches. Anything ambiguous is left for the user.
         let moves = missing.compactMap { index -> (Int, MediaFile)? in
-            let options = fresh.filter { matches($0, sources[index]) }
-            guard options.count == 1, missing.filter({ matches(options[0], sources[$0]) }).count == 1 else { return nil }
+            let options = fresh.filter { sources[index].matches($0) }
+            guard options.count == 1, missing.filter({ sources[$0].matches(options[0]) }).count == 1 else { return nil }
             return (index, options[0])
         }
         for (index, file) in moves {
-            sources[index].path = file.relativePath
+            sources[index].location = file.location
             fresh.removeAll { $0 == file }
         }
-        let captured = Dictionary(files.map { ($0.relativePath, $0.captured) }) { first, _ in first }
+        let captured = Dictionary(files.map { ($0.location, $0.captured) }) { first, _ in first }
         for index in sources.indices where sources[index].captured == nil {
-            sources[index].captured = captured[sources[index].path] ?? nil
+            sources[index].captured = captured[sources[index].location] ?? nil
         }
         for file in fresh {
-            let source = Source(path: file.relativePath, fileSize: file.fileSize, captured: file.captured)
+            let source = Source(location: file.location, fileSize: file.fileSize, captured: file.captured)
             sources.append(source)
             segments.append(Segment(source: source.id))
         }
+    }
+
+    /// Forgets folders that nothing refers to any more. `linked` ones stay, as files may still arrive there.
+    mutating func dropUnusedFolders(except linked: Set<UUID>) {
+        let used = Set(sources.map(\.location.folder) + musicGroups.flatMap(\.tracks).compactMap(\.location?.folder))
+        folders.removeAll { !linked.contains($0.id) && !used.contains($0.id) }
     }
 
     /// Keep places one card on the board, by shooting time until the user arranges cards by hand.
@@ -360,11 +386,6 @@ extension Project {
         for index in sources.indices where sources[index].playable == nil {
             sources[index].playable = known[sources[index].id] ?? nil
         }
-    }
-
-    /// Resolved shots by source path.
-    var trims: [String: SlipTrim] {
-        Dictionary(shots.map { ($0.source.path, $0.trim) }) { first, _ in first }
     }
 
     /// The single song available before chapters and playlists exist.

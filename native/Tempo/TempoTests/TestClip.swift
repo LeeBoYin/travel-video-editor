@@ -3,9 +3,26 @@ import VideoToolbox
 import XCTest
 @testable import Tempo
 
+/// The media folder of tests that need only one.
+let testFolder = Project.Folder(name: "media")
+
+extension MediaFile {
+    init(url: URL, relativePath: String, fileSize: Int64? = nil) {
+        self.init(url: url, location: .init(folder: testFolder.id, path: relativePath), fileSize: fileSize)
+    }
+}
+
+extension Project {
+    static var withTestFolder: Project {
+        var project = Project()
+        project.folders = [testFolder]
+        return project
+    }
+}
+
 extension ExportSnapshot {
-    init(folder: URL, files: [MediaFile], trims: [URL: SlipTrim], soundtrack: Soundtrack, effects: RenderPlan.Effects) {
-        self.init(folder: folder, shots: files.map { TimelineShot(file: $0, trim: trims[$0.url]) },
+    init(files: [MediaFile], trims: [URL: SlipTrim], soundtrack: Soundtrack, effects: RenderPlan.Effects) {
+        self.init(access: [], shots: files.map { TimelineShot(file: $0, trim: trims[$0.url]) },
                   soundtrack: soundtrack, effects: effects)
     }
 }

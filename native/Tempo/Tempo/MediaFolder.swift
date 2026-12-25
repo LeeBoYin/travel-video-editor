@@ -2,7 +2,7 @@ import AVFoundation
 
 struct MediaFile: Identifiable, Hashable {
     let url: URL
-    let relativePath: String
+    let location: Project.Location
     var fileSize: Int64? = nil
     /// The camera's shooting time once read, else the file's own date.
     var captured: Date? = nil
@@ -10,10 +10,11 @@ struct MediaFile: Identifiable, Hashable {
     var proxy: URL? = nil
 
     var id: URL { url }
+    var relativePath: String { location.path }
 }
 
 enum MediaFolder {
-    static func files(in folder: URL) throws -> [MediaFile] {
+    static func files(in folder: URL, id: UUID) throws -> [MediaFile] {
         let hasAccess = folder.startAccessingSecurityScopedResource()
         defer { if hasAccess { folder.stopAccessingSecurityScopedResource() } }
 
@@ -46,7 +47,8 @@ enum MediaFolder {
             if proxyTypes.contains(type) {
                 proxies[proxyKey(relativePath)] = url
             } else {
-                files.append(MediaFile(url: url, relativePath: relativePath, fileSize: values.fileSize.map(Int64.init),
+                files.append(MediaFile(url: url, location: .init(folder: id, path: relativePath),
+                                       fileSize: values.fileSize.map(Int64.init),
                                        captured: values.contentModificationDate.map(wholeSeconds)))
             }
         }
@@ -70,9 +72,9 @@ enum MediaFolder {
     }
 
     /// Reads the shooting time from each file. Files without one keep the file date.
-    static func datingCaptures(of files: [MediaFile], except known: Set<String>) async -> [MediaFile] {
+    static func datingCaptures(of files: [MediaFile], except known: Set<Project.Location>) async -> [MediaFile] {
         var result = files
-        let pending = files.indices.filter { !known.contains(files[$0].relativePath) }
+        let pending = files.indices.filter { !known.contains(files[$0].location) }
         await withTaskGroup(of: (Int, Date?).self) { group in
             var waiting = pending.makeIterator()
             func addNext() {
@@ -98,5 +100,13 @@ enum MediaFolder {
         let prefix = root.hasSuffix("/") ? root : root + "/"
         let path = url.standardizedFileURL.path
         return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : nil
+    }
+}
+
+extension URL {
+    /// Also true for the folder itself.
+    func contains(_ other: URL) -> Bool {
+        standardizedFileURL.path == other.standardizedFileURL.path
+            || MediaFolder.relativePath(of: other, in: self) != nil
     }
 }

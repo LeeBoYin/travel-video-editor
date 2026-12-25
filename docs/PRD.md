@@ -430,7 +430,7 @@ flowchart LR
 
 - **來源時間**：依原始 PTS 與 timebase 定位，VFR 不用名義幀率推算。範例 `fps` 是分子／分母，專案預設 60/1，來源可為 60000/1001。影片卡的取景起點存成 `[分子, 分母]` 的播放時間，代理需對回原檔。
 - **節拍**：以 Apple MusicUnderstanding（macOS 27）偵測到的每一拍與小節起點為準，不只存一個 BPM，因為部分歌曲速度會浮動。手動設定 BPM、Tap Tempo 或偵測失敗時，才用等距格線。
-- **音樂時間**：`sourceBpm` 保留偵測值。Tap Tempo 與半倍／倍速校正寫入 `correctedBpm`，清除校正則回到原值。`grid.effectiveBpm = (correctedBpm ?? sourceBpm) × playbackRate`，只推導、不重複存檔。`beatOffsetSec` 是裁切與變速後第一拍相對配樂群組起點的偏移。正式曲對齊目標來自保存的草稿節奏，不回寫格線。
+- **音樂時間**：偵測值與校正分開存，清除校正就回到原值，欄位見 §5.2。`grid.effectiveBpm` 由校正後的 BPM 與播放倍率推導，不重複存檔。正式曲對齊目標來自保存的草稿節奏，不回寫格線。
 - **成片時間**：`*Sec` 用十進位字串精確保存秒數，BPM 與倍率按十進位值解析，內部用有理數。從配樂群組起點、第一拍偏移與累計拍數推導各邊界，同組換章不重置拍點，另外累計 Free、待對拍與未解短片段的實際時長。Auto-Fit 先扣除 Free，再分配剩餘時長。禁止累加 UI 顯示值。
 - **輸出時間**：對每個絕對邊界取最近輸出影格，正好半幀時取較晚一幀。相鄰邊界相減取得片長，區間含起點、不含終點。音訊依同一時間原點對齊取樣，不逐片累加捨入誤差。
 - **資料歸屬**：一支來源檔只屬於一個 `topicId`，可透過同主題的不同子素材供多張卡引用。`activityTracks` 記錄活動來源與裝置品牌，`gps.source` 表示定位方式。格式版本見 §5.2。開啟時先驗證版本與引用，舊版逐版遷移並保留原檔，未知新版禁止覆寫。
@@ -458,7 +458,11 @@ flowchart LR
 - **長度**三選一：`beats` 拍數、`seconds` 秒數、`free` 鎖定長度。
 - **引用**一律用 UUID。存檔與開啟都檢查引用、重複歸屬與數值範圍，不合格就不寫入。
 - **資料夾外的歌**只存歌名。存取權限綁定這台 Mac，存在 App 內，換電腦要重新選歌。
-- 節拍欄位在節奏功能加入時補上。照片、調色、主題與活動軌跡欄位留到對應里程碑再定。
+- **節奏**存在配樂群組的 `rhythm`，沒有就按秒數編排。`detected` 是偵測結果，`beats` 為每一拍的毫秒位置，`downbeat` 是第一個小節起點的索引。校正另存：`bpm` 手動值、`density` 半速或倍速、`offset` 微調毫秒、`firstBeat` 第 1 拍後移、`slotBeats` 每格拍數（省略為自動）。偵測值不覆寫，所以能改回。
+- **沒有歌也能有節奏**：`tracks` 可為空，用於暫定 BPM。移除歌曲保留節奏，畫面切點不變。
+- **第一段吸收開頭差距**：歌的第一個小節不一定在 0 秒，第一段會伸縮，讓後面的切點落在拍子上。
+- **換節奏時的手選長度**先採保留秒數，就近取 2 拍的倍數並保留取景中心。原本是奇數拍的就近取整拍。Free 或待調整之後不重入拍點，後續片段各自維持拍數長度。這兩項都是暫行做法，仍列在設計決策的待確認。
+- 照片、調色、主題與活動軌跡欄位留到對應里程碑再定。
 
 ```json
 {
@@ -471,7 +475,9 @@ flowchart LR
               "length": { "seconds": [120, 60] }, "needsAlign": false, "volume": 0.3, "muted": false }],
   "chapters": [{ "id": "64ECC3E7-…", "order": "auto", "cards": ["17916592-…"] }],
   "musicGroups": [{ "id": "63B65BD1-…", "chapters": ["64ECC3E7-…"],
-                    "tracks": [{ "id": "8E5271A5-…", "name": "Storybook.mp3", "path": "Music/Storybook.mp3", "volume": 1 }] }],
+                    "tracks": [{ "id": "8E5271A5-…", "name": "Storybook.mp3", "path": "Music/Storybook.mp3", "volume": 1 }],
+                    "rhythm": { "detected": { "bpm": 80, "beats": [0, 750, 1500], "downbeat": 2, "fourFour": true },
+                                "density": 0, "offset": 0, "firstBeat": 0 } }],
   "arrangement": [{ "group": "63B65BD1-…" }]
 }
 ```

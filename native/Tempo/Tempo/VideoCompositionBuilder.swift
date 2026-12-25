@@ -54,6 +54,16 @@ struct VideoTrackTiming {
         playableRanges = ranges
     }
 
+    /// Some phones start an edit a few milliseconds before the first picture. A cut placed there
+    /// would show the previous shot's last picture, so the edit starts at the picture instead.
+    static func trim(_ mapping: CMTimeMapping, toFirstSample pts: CMTime) -> CMTimeMapping {
+        let gap = pts - mapping.source.start
+        guard gap.isNumeric, gap > .zero, gap < mapping.source.duration,
+              mapping.source.duration == mapping.target.duration else { return mapping }
+        return CMTimeMapping(source: CMTimeRange(start: pts, end: mapping.source.end),
+                             target: CMTimeRange(start: mapping.target.start + gap, end: mapping.target.end))
+    }
+
     func edit(atPlaybackTime time: CMTime) -> Edit? {
         edits.first { $0.playbackRange.containsTime(time) }
     }
@@ -78,7 +88,12 @@ struct OriginalVideo {
             throw LoadError.videoTrackUnavailable
         }
         let (size, transform, edits) = try await track.load(.naturalSize, .preferredTransform, .segments)
-        let timing = VideoTrackTiming(mappings: edits.filter { !$0.isEmpty }.map(\.timeMapping))
+        let mappings = edits.filter { !$0.isEmpty }.map { edit in
+            // The cursor lands on the sample shown at that time, or on the first one after it.
+            track.makeSampleCursor(presentationTimeStamp: edit.timeMapping.source.start)
+                .map { VideoTrackTiming.trim(edit.timeMapping, toFirstSample: $0.presentationTimeStamp) } ?? edit.timeMapping
+        }
+        let timing = VideoTrackTiming(mappings: mappings)
         return OriginalVideo(asset: asset, track: track, timing: timing,
                              geometry: .init(naturalSize: size, preferredTransform: transform))
     }

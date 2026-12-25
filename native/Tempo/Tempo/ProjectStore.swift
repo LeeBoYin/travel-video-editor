@@ -21,6 +21,8 @@ final class ProjectStore {
     private(set) var saveState = SaveState.saved
     private(set) var opening = false
     private(set) var error: String?
+    /// Sources that could not be read in this session.
+    private(set) var unreadable: Set<UUID> = []
     var recovery: Recovery?
     /// The window's manager, so Edit > Undo and text fields keep their standard behavior.
     @ObservationIgnored weak var undoManager: UndoManager?
@@ -31,6 +33,7 @@ final class ProjectStore {
     @ObservationIgnored private var access: MediaFolderAccess?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var writing: Task<Void, Never>?
+    @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var gesture: String?
     @ObservationIgnored private var generation = 0
 
@@ -57,6 +60,8 @@ final class ProjectStore {
         gesture = nil
         access = MediaFolderAccess(url)
         folder = url
+        reading?.cancel()
+        unreadable = []
         files = []
         project = Project()
         saveState = .saved
@@ -104,7 +109,44 @@ final class ProjectStore {
         project = loaded
         project.merge(files)
         if project != loaded { scheduleSave() }
+        readMedia()
     }
+
+    /// Finds how much of each new source can be used. Results arrive in batches to limit redraws.
+    private func readMedia() {
+        let url = Dictionary(uniqueKeysWithValues: files.map { ($0.relativePath, $0.url) })
+        let pending = project.sources.filter { $0.playable == nil }.compactMap { source in
+            url[source.path].map { (source.id, $0) }
+        }
+        let token = generation
+        reading = Task {
+            for start in stride(from: 0, to: pending.count, by: 16) {
+                let batch = pending[start..<min(start + 16, pending.count)]
+                let found = await withTaskGroup(of: (UUID, [MediaRange]?).self) { group in
+                    for (id, url) in batch {
+                        group.addTask {
+                            let ranges = try? await OriginalVideo.load(url: url).playableTimeRanges
+                            return (id, ranges.flatMap { $0.isEmpty ? nil : $0.map(MediaRange.init) })
+                        }
+                    }
+                    return await group.reduce(into: [UUID: [MediaRange]?]()) { $0[$1.0] = .some($1.1) }
+                }
+                guard !Task.isCancelled, token == generation else { return }
+                var next = project
+                for index in next.sources.indices {
+                    guard next.sources[index].playable == nil, let ranges = found[next.sources[index].id] else { continue }
+                    if let ranges { next.sources[index].playable = ranges } else { unreadable.insert(next.sources[index].id) }
+                }
+                if next != project {
+                    project = next
+                    scheduleSave()
+                }
+            }
+        }
+    }
+
+    /// Lets tests wait for background reading.
+    func finishReading() async { await reading?.value }
 
     // MARK: Editing
 
@@ -128,7 +170,9 @@ final class ProjectStore {
             MainActor.assumeIsolated {
                 store.gesture = nil
                 store.registerUndo(name, restoring: store.project)
-                store.project = old
+                var restored = old
+                restored.copyMedia(from: store.project)
+                store.project = restored
                 store.scheduleSave()
             }
         }
@@ -142,15 +186,16 @@ final class ProjectStore {
         return song.path.flatMap { path in folder?.appending(path: path) } ?? bookmarks.song(song.id)
     }
 
-    func setSong(_ url: URL?) {
-        guard let url, let folder else {
-            edit("移除配樂") { $0.setSong(nil) }
-            return
-        }
+    /// Describes a file the user picked, with permission to open it again later.
+    func track(for url: URL) -> Project.Track {
         var track = Project.Track(name: url.lastPathComponent)
-        track.path = MediaFolder.relativePath(of: url, in: folder)
+        track.path = folder.flatMap { MediaFolder.relativePath(of: url, in: $0) }
         if track.path == nil { bookmarks.remember(url, song: track.id) }
-        edit("選擇配樂") { $0.setSong(track) }
+        return track
+    }
+
+    func setMusic(_ track: Project.Track?, rhythm: Rhythm?) {
+        edit("變更配樂與節奏") { $0 = $0.changingMusic(to: track, rhythm: rhythm) }
     }
 
     // MARK: Saving

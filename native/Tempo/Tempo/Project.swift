@@ -61,7 +61,10 @@ struct Project: Codable, Equatable {
     struct MusicGroup: Codable, Equatable, Identifiable {
         var id = UUID()
         var chapters: [UUID]
+        /// Empty while the user edits to a tempo before choosing a song.
         var tracks: [Track] = []
+        /// Nil edits by seconds.
+        var rhythm: Rhythm?
     }
 
     enum Node: Equatable { case chapter(UUID), group(UUID) }
@@ -250,6 +253,7 @@ extension Project {
         try require(arrangedGroups.count == groupIDs.count && Set(arrangedGroups) == groupIDs, "配樂群組與片序不符")
         try require(musicGroups.flatMap(\.tracks).allSatisfy { ($0.path.map(inFolder) ?? true)
             && (0...1).contains($0.volume) }, "歌曲無效")
+        try require(musicGroups.compactMap(\.rhythm).allSatisfy(\.isValid), "節奏無效")
     }
 }
 
@@ -309,46 +313,46 @@ extension Project {
             sources[source].playable = (sources[source].playable ?? []) + [span]
         }
         mark(segment.id, as: .keep)
+        let current = shots.first { shot in cards.contains { $0.id == shot.card && $0.segment == segment.id } }
         guard let card = cards.firstIndex(where: { $0.segment == segment.id }) else { return }
+        // Sliding keeps the length the user asked for. Only a new length replaces it.
+        if cards[card].start == nil || current?.frames != trim.frameCount {
+            cards[card].length = .seconds(MediaTime(trim.sourceRange.duration))
+            cards[card].needsAlign = rhythm != nil
+        }
         cards[card].start = MediaTime(trim.sourceRange.start)
-        cards[card].length = .seconds(MediaTime(trim.sourceRange.duration))
     }
 
-    /// Framed shots by source path.
-    var trims: [String: SlipTrim] {
-        let source = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
-        let segment = Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) })
-        var result: [String: SlipTrim] = [:]
-        for card in cards {
-            guard let start = card.start?.time, let origin = segment[card.segment].flatMap({ source[$0.source] }),
-                  let span = origin.playable?.map(\.timeRange).first(where: { $0.containsTime(start) }),
-                  let first = RenderPlan.frame(atAbsoluteBoundary: start - span.start) else { continue }
-            let duration: CMTime
-            switch card.length {
-            case .seconds(let time), .free(let time): duration = time.time
-            case .beats, nil: continue // Resolved once the project has a rhythm.
-            }
-            guard let frames = RenderPlan.frame(atAbsoluteBoundary: duration) else { continue }
-            result[origin.path] = SlipTrim(playableRange: span, frameCount: frames, startFrame: first)
+    /// Media facts are not edits, so undo must not drop them.
+    mutating func copyMedia(from other: Project) {
+        let known = Dictionary(uniqueKeysWithValues: other.sources.map { ($0.id, $0.playable) })
+        for index in sources.indices where sources[index].playable == nil {
+            sources[index].playable = known[sources[index].id] ?? nil
         }
-        return result
+    }
+
+    /// Resolved shots by source path.
+    var trims: [String: SlipTrim] {
+        Dictionary(shots.map { ($0.source.path, $0.trim) }) { first, _ in first }
     }
 
     /// The single song available before chapters and playlists exist.
     var song: Track? { musicGroups.first?.tracks.first }
 
-    mutating func setSong(_ track: Track?) {
-        if let track {
-            if musicGroups.isEmpty {
-                let group = MusicGroup(chapters: chapters.map(\.id), tracks: [track])
-                musicGroups = [group]
-                arrangement = [.group(group.id)]
-            } else {
-                musicGroups[0].tracks = [track]
-            }
-        } else if let group = musicGroups.first {
+    /// Removing the song keeps the rhythm, so the cut stays as it was.
+    mutating func setMusic(_ track: Track?, rhythm: Rhythm?) {
+        if track == nil, rhythm == nil {
+            guard let group = musicGroups.first else { return }
             arrangement = arrangement.flatMap { $0 == .group(group.id) ? group.chapters.map(Node.chapter) : [$0] }
             musicGroups.removeFirst()
+            return
         }
+        if musicGroups.isEmpty {
+            let group = MusicGroup(chapters: chapters.map(\.id))
+            musicGroups = [group]
+            arrangement = [.group(group.id)]
+        }
+        musicGroups[0].tracks = track.map { [$0] } ?? []
+        musicGroups[0].rhythm = rhythm
     }
 }

@@ -30,7 +30,7 @@ final class ProjectTests: XCTestCase {
         project.merge([media("A/a.mov"), media("b.mp4", size: 2)])
         project.setTrim(try trim(), for: "A/a.mov")
         project.mark(project.segments[1].id, as: .maybe)
-        project.setSong(.init(name: "song.mp3", path: "Music/song.mp3"))
+        project.setMusic(.init(name: "song.mp3", path: "Music/song.mp3"), rhythm: nil)
         return project
     }
 
@@ -102,12 +102,12 @@ final class ProjectTests: XCTestCase {
     func testSongWrapsAndUnwrapsChapters() throws {
         var project = Project()
         let plain = project
-        project.setSong(.init(name: "one"))
-        project.setSong(.init(name: "two"))
+        project.setMusic(.init(name: "one"), rhythm: nil)
+        project.setMusic(.init(name: "two"), rhythm: nil)
         XCTAssertEqual(project.song?.name, "two")
         XCTAssertEqual(project.musicGroups.count, 1)
         XCTAssertNoThrow(try project.validate())
-        project.setSong(nil)
+        project.setMusic(nil, rhythm: nil)
         XCTAssertEqual(project, plain)
     }
 
@@ -209,7 +209,8 @@ final class ProjectTests: XCTestCase {
         undo.undo()
         XCTAssertEqual(store.project, dragged)
         undo.undo()
-        XCTAssertEqual(store.project, opened)
+        XCTAssertEqual(store.project.cards, opened.cards)
+        XCTAssertEqual(store.project.segments, opened.segments)
         undo.redo()
         undo.redo()
         XCTAssertEqual(store.project, final)

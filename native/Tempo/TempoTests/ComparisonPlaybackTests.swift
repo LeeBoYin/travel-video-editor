@@ -44,6 +44,17 @@ final class ComparisonPlaybackTests: XCTestCase {
         XCTAssertEqual(playback.originalPlayer.currentTime(), marker.position.originalSeekTime)
     }
 
+    func testEditStartsAtItsFirstPicture() {
+        func ticks(_ value: Int64) -> CMTime { CMTime(value: value, timescale: 90000) }
+        let mapping = CMTimeMapping(source: .init(start: ticks(10294), duration: ticks(90000)),
+                                    target: .init(start: .zero, duration: ticks(90000)))
+        let late = VideoTrackTiming.trim(mapping, toFirstSample: ticks(10523))
+        XCTAssertEqual(late.source, .init(start: ticks(10523), end: ticks(100294)))
+        XCTAssertEqual(late.target, .init(start: ticks(229), end: ticks(90000)))
+        // An edit that starts partway through a picture already shows it.
+        XCTAssertEqual(VideoTrackTiming.trim(mapping, toFirstSample: ticks(10000)).source, mapping.source)
+    }
+
     func testTrackEditsMapBothDirectionsWithoutCrossingGapsOrBoundaries() throws {
         func seconds(_ value: Int64) -> CMTime { CMTime(value: value, timescale: 1) }
         func range(_ start: Int64, _ duration: Int64) -> CMTimeRange {

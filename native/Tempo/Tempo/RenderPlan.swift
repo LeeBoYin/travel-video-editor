@@ -199,7 +199,7 @@ struct RenderPlan {
 }
 
 /// A fixed number of output frames within one uninterrupted source span.
-struct SlipTrim {
+struct SlipTrim: Hashable {
     let playableRange: CMTimeRange
     let capacity: Int64
     private(set) var frameCount: Int64

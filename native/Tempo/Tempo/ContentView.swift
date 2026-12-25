@@ -23,6 +23,7 @@ struct ContentView: View {
     @State private var showingImporter = false
     @State private var selection: Set<MediaFile> = []
     @State private var importError: String?
+    @State private var editingMusic = false
 
     private var soundtrack: Binding<Soundtrack> {
         Binding {
@@ -30,7 +31,6 @@ struct ContentView: View {
             value.url = store.songURL
             return value
         } set: { value in
-            if value.url != store.songURL { store.setSong(value.url) }
             mix = value
         }
     }
@@ -44,6 +44,9 @@ struct ContentView: View {
         })
         let soundtrack = self.soundtrack
         let selectedFiles = files.filter(selection.contains)
+        // With nothing selected, playback follows the storyboard, so cuts land on the beat.
+        let onBoard = store.project.shots.compactMap { shot in files.first { $0.relativePath == shot.source.path } }
+        let played = selectedFiles.isEmpty ? onBoard : selectedFiles
         NavigationSplitView {
             Group {
                 if mode == .editTrial, let folder {
@@ -86,10 +89,10 @@ struct ContentView: View {
                                      }
                                  }, endTrim: store.endGesture)
                     .id(trialSelection.file)
-            } else if mode == .timeline, let folder, !selectedFiles.isEmpty {
-                TimelineView(folder: folder, files: selectedFiles, trims: trims, soundtrack: soundtrack,
-                             effects: $effects, export: export)
-                    .id(ComparisonView.Request(folder: folder, files: selectedFiles))
+            } else if mode == .timeline, let folder, !played.isEmpty {
+                TimelineView(folder: folder, files: played, trims: trims, soundtrack: soundtrack,
+                             effects: $effects, export: export) { editingMusic = true }
+                    .id(ComparisonView.Request(folder: folder, files: played))
             } else if mode == .comparison, let folder, !selectedFiles.isEmpty {
                 ComparisonView(folder: folder, files: selectedFiles)
                     .id(ComparisonView.Request(folder: folder, files: selectedFiles))
@@ -132,7 +135,9 @@ struct ContentView: View {
         .sheet(item: Binding(get: { store.recovery }, set: { _ in })) { recovery in
             RecoveryView(recovery: recovery, store: store)
         }
+        .sheet(isPresented: $editingMusic) { MusicEditor(store: store) }
         .onChange(of: store.folder) {
+            editingMusic = false
             selection = []
             effects = RenderPlan.Effects()
             mix = Soundtrack()

@@ -172,6 +172,48 @@ enum Looking {
         return tags
     }
 
+    /// Measures of one picture that say what kind of view it is.
+    struct View: Equatable, Sendable {
+        var hills = 0.0, sky = 0.0, water = 0.0
+        /// Height of the tallest person, as a part of the picture.
+        var person = 0.0
+        /// How much of the picture is orange or red.
+        var warm = 0.0
+    }
+
+    static func view(_ image: CGImage) -> View {
+        let scene = VNClassifyImageRequest(), people = VNDetectHumanRectanglesRequest()
+        people.upperBodyOnly = false
+        try? VNImageRequestHandler(cgImage: image).perform([scene, people])
+        let labels = Dictionary((scene.results ?? []).map { ($0.identifier, Double($0.confidence)) }) { first, _ in first }
+        func strength(_ names: String...) -> Double { names.compactMap { labels[$0] }.max() ?? 0 }
+        return View(hills: strength("hill", "mountain"), sky: strength("sky", "blue_sky", "cloudy"),
+                    water: strength("water", "water_body", "lake"),
+                    person: (people.results ?? []).filter { $0.confidence > 0.4 }.map { Double($0.boundingBox.height) }.max() ?? 0,
+                    warm: warmth(image))
+    }
+
+    private static func warmth(_ image: CGImage) -> Double {
+        let (width, height) = (48, 27)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return 0 }
+        let warm = stride(from: 0, to: pixels.count, by: 4).count { index in
+            let (r, g, b) = (Double(pixels[index]) / 255, Double(pixels[index + 1]) / 255, Double(pixels[index + 2]) / 255)
+            let high = max(r, g, b), spread = high - min(r, g, b)
+            guard high > 0.3, spread > 0.45 * high, r == high else { return false }
+            let hue = (g - b) / spread / 6
+            return hue < 0.085 && hue > -0.04
+        }
+        return Double(warm) / Double(width * height)
+    }
+
     // MARK: Every second
 
     /// Clips longer than this are sampled instead of read through.

@@ -33,6 +33,8 @@ struct Project: Codable, Equatable {
         /// Seconds added to `captured`, for a camera whose clock was wrong. Set for a whole folder or camera.
         var shift: Int?
         var info: Info?
+        /// The user wants it although it is very short.
+        var wanted: Bool?
 
         /// Facts from the file. Reading it again gives the same, so undo leaves them alone.
         struct Info: Codable, Hashable {
@@ -48,6 +50,9 @@ struct Project: Codable, Equatable {
         var time: Date? { captured.map { $0.addingTimeInterval(TimeInterval(shift ?? 0)) } }
         var path: String { location.path }
         var name: String { (path as NSString).lastPathComponent }
+
+        /// So short that the button was probably pressed by mistake.
+        var isBrief: Bool { wanted != true && (footage.map { $0.duration.seconds < 2 } ?? false) }
     }
 
     struct Place: Codable, Hashable {

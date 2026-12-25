@@ -2,6 +2,14 @@ import CoreMedia
 import XCTest
 @testable import Tempo
 
+private extension Project {
+    mutating func setTrim(_ trim: SlipTrim, for path: String) {
+        guard let source = sources.first(where: { $0.path == path }),
+              let segment = segments.first(where: { $0.source == source.id }) else { return }
+        setTrim(trim, for: segment.id)
+    }
+}
+
 final class ProjectTests: XCTestCase {
     private var root: URL!
     private var folder: URL { root.appending(path: "media") }

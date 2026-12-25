@@ -54,6 +54,14 @@ struct VideoTrackTiming {
         playableRanges = ranges
     }
 
+    /// Whether a camera's small copy shows the same moments at the same times. Allows for its lower frame rate.
+    func matches(_ copy: VideoTrackTiming) -> Bool {
+        guard playableRanges.count == 1, copy.playableRanges.count == 1 else { return false }
+        let (a, b) = (playableRanges[0], copy.playableRanges[0])
+        let limit = CMTime(value: 1, timescale: 20)
+        return CMTimeAbsoluteValue(a.start - b.start) <= limit && CMTimeAbsoluteValue(a.end - b.end) <= limit
+    }
+
     /// Some phones start an edit a few milliseconds before the first picture. A cut placed there
     /// would show the previous shot's last picture, so the edit starts at the picture instead.
     static func trim(_ mapping: CMTimeMapping, toFirstSample pts: CMTime) -> CMTimeMapping {
@@ -82,7 +90,12 @@ struct OriginalVideo {
     let geometry: RenderPlan.Geometry
 
     static func load(url: URL, trackID: CMPersistentTrackID? = nil) async throws -> OriginalVideo {
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        // The system does not know the cameras' proxy file types, but the content is MPEG-4.
+        if MediaFolder.proxyTypes.contains(url.pathExtension.lowercased()) {
+            options[AVURLAssetOverrideMIMETypeKey] = "video/mp4"
+        }
+        let asset = AVURLAsset(url: url, options: options)
         let tracks = try await asset.loadTracks(withMediaType: .video)
         guard let track = tracks.first(where: { trackID == nil || $0.trackID == trackID }) else {
             throw LoadError.videoTrackUnavailable
@@ -96,6 +109,71 @@ struct OriginalVideo {
         let timing = VideoTrackTiming(mappings: mappings)
         return OriginalVideo(asset: asset, track: track, timing: timing,
                              geometry: .init(naturalSize: size, preferredTransform: transform))
+    }
+}
+
+extension OriginalVideo {
+    struct Sample {
+        /// When the picture appears in asset playback time.
+        let start: CMTime
+        let pts: CMTime
+    }
+
+    func sample(at time: CMTime) -> Sample? {
+        guard let edit = timing.edit(atPlaybackTime: time),
+              let mediaTime = edit.mediaTime(atPlaybackTime: time),
+              let cursor = track.makeSampleCursor(presentationTimeStamp: mediaTime),
+              let start = edit.playbackTime(forSamplePTS: cursor.presentationTimeStamp,
+                                            duration: cursor.currentSampleDuration) else { return nil }
+        return Sample(start: start, pts: cursor.presentationTimeStamp)
+    }
+
+    /// The first picture that starts at or after a time, or the end of the footage around it.
+    func nextSampleStart(from time: CMTime) -> CMTime? {
+        guard let edit = timing.edit(atPlaybackTime: time), let shown = sample(at: time) else { return nil }
+        if shown.start == time { return time }
+        guard let cursor = track.makeSampleCursor(presentationTimeStamp: shown.pts),
+              cursor.stepInPresentationOrder(byCount: 1) == 1,
+              let next = edit.playbackTime(forSamplePTS: cursor.presentationTimeStamp,
+                                           duration: cursor.currentSampleDuration),
+              next > time else { return edit.playbackRange.end }
+        return next
+    }
+}
+
+/// Keeps recently used files open, so moving between clips does not read their tables again.
+actor VideoCache {
+    static let shared = VideoCache()
+    private static let limit = 96
+
+    private var loads: [URL: Task<OriginalVideo, Error>] = [:]
+    private var recent: [URL] = []
+
+    func video(at url: URL) async throws -> OriginalVideo {
+        recent.removeAll { $0 == url }
+        recent.append(url)
+        if recent.count > Self.limit { loads[recent.removeFirst()] = nil }
+        if let load = loads[url] { return try await load.value }
+        let load = Task { try await OriginalVideo.load(url: url) }
+        loads[url] = load
+        do {
+            return try await load.value
+        } catch {
+            loads[url] = nil
+            throw error
+        }
+    }
+
+    /// The camera's small copy, once its timing is known to match.
+    func proxy(of file: MediaFile) async -> OriginalVideo? {
+        guard let url = file.proxy, let copy = try? await video(at: url), let original = try? await video(at: file.url),
+              original.timing.matches(copy.timing) else { return nil }
+        return copy
+    }
+
+    func clear() {
+        loads = [:]
+        recent = []
     }
 }
 

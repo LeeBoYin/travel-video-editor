@@ -6,17 +6,19 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     private enum Mode: Hashable {
+        case pick
         case comparison
         case editTrial
         case timeline
     }
 
     let store: ProjectStore
+    let reviewer: Reviewer
     @Environment(\.undoManager) private var undoManager
     @State private var effects = RenderPlan.Effects()
     /// Mix settings under test. The song itself belongs to the project.
     @State private var mix = Soundtrack()
-    @State private var mode = Mode.comparison
+    @State private var mode = Mode.pick
     @State private var trialSelection: TrialSelection?
     @State private var export = ExportController()
 
@@ -38,70 +40,24 @@ struct ContentView: View {
     var body: some View {
         let folder = store.folder
         let files = store.files
-        let framed = store.project.trims
-        let trims = Dictionary(uniqueKeysWithValues: files.compactMap { file in
-            framed[file.relativePath].map { (file.url, $0) }
-        })
+        let catalog = store.catalog
         let soundtrack = self.soundtrack
         let selectedFiles = files.filter(selection.contains)
         // With nothing selected, playback follows the storyboard, so cuts land on the beat.
-        let onBoard = store.project.shots.compactMap { shot in files.first { $0.relativePath == shot.source.path } }
-        let played = selectedFiles.isEmpty ? onBoard : selectedFiles
-        NavigationSplitView {
-            Group {
-                if mode == .editTrial, let folder {
-                    List(files) { file in
-                        TrialClipCard(folder: folder, file: file, selected: trialSelection?.file == file) {
-                            trialSelection = TrialSelection(file: file, fraction: $0)
-                        }
-                    }
-                    .id(folder)
-                } else {
-                    List(files, selection: $selection) { file in
-                        Text(file.relativePath)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(file.relativePath)
-                            .tag(file)
-                    }
+        let onBoard = catalog.shots.compactMap { shot in
+            catalog.clip(ofCard: shot.card)?.file.map { TimelineShot(file: $0, trim: shot.trim) }
+        }
+        let played = selectedFiles.isEmpty ? onBoard : selectedFiles.map { file in
+            TimelineShot(file: file, trim: catalog.shots.first { $0.source.path == file.relativePath }?.trim)
+        }
+        Group {
+            if mode == .pick, folder != nil, store.isReady, !files.isEmpty {
+                PickView(reviewer: reviewer) { segment in
+                    if let clip = catalog.clip(segment) { trialSelection = TrialSelection(clip: clip, fraction: 0) }
+                    mode = .editTrial
                 }
-            }
-            .overlay {
-                if store.opening {
-                    ProgressView("正在讀取素材資料夾")
-                } else if let error = store.error ?? importError {
-                    ContentUnavailableView("無法開啟專案", systemImage: "exclamationmark.triangle",
-                                           description: Text(error))
-                } else if folder != nil && files.isEmpty {
-                    ContentUnavailableView("沒有影片", systemImage: "film",
-                                           description: Text("支援 MOV、MP4"))
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 220, ideal: 290)
-        } detail: {
-            if mode == .editTrial, let folder, let trialSelection {
-                let sequence = selection.contains(trialSelection.file) ? selectedFiles : files
-                TrialPreviewView(folder: folder, selection: trialSelection, trim: trims[trialSelection.file.url],
-                                 sequence: sequence, trims: trims, soundtrack: soundtrack, effects: $effects,
-                                 setTrim: { trim in
-                                     store.edit("調整取景", gesture: trialSelection.file.relativePath) {
-                                         $0.setTrim(trim, for: trialSelection.file.relativePath)
-                                     }
-                                 }, endTrim: store.endGesture)
-                    .id(trialSelection.file)
-            } else if mode == .timeline, let folder, !played.isEmpty {
-                TimelineView(folder: folder, files: played, trims: trims, soundtrack: soundtrack,
-                             effects: $effects, export: export) { editingMusic = true }
-                    .id(ComparisonView.Request(folder: folder, files: played))
-            } else if mode == .comparison, let folder, !selectedFiles.isEmpty {
-                ComparisonView(folder: folder, files: selectedFiles)
-                    .id(ComparisonView.Request(folder: folder, files: selectedFiles))
             } else {
-                ContentUnavailableView(
-                    folder == nil ? "開啟素材資料夾" : "選取影片",
-                    systemImage: folder == nil ? "folder" : "film",
-                    description: folder != nil && mode != .editTrial ? Text("可選多部影片，依清單順序串接") : nil
-                )
+                trialViews(folder, files, catalog, soundtrack, selectedFiles, onBoard, played)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -112,9 +68,10 @@ struct ContentView: View {
         .navigationTitle(folder?.lastPathComponent ?? "Tempo")
         .toolbar {
             Picker("模式", selection: $mode) {
-                Text("對照").tag(Mode.comparison)
+                Text("挑片").tag(Mode.pick)
                 Text("試剪").tag(Mode.editTrial)
                 Text("連播").tag(Mode.timeline)
+                Text("對照").tag(Mode.comparison)
             }
             .pickerStyle(.segmented)
 
@@ -145,6 +102,69 @@ struct ContentView: View {
         }
         .onChange(of: undoManager, initial: true) { store.undoManager = undoManager }
         .task { await store.reopenLast() }
+    }
+
+    /// The Phase 0 views, kept until the storyboard and framing views replace them.
+    private func trialViews(_ folder: URL?, _ files: [MediaFile], _ catalog: Catalog, _ soundtrack: Binding<Soundtrack>,
+                            _ selectedFiles: [MediaFile], _ onBoard: [TimelineShot], _ played: [TimelineShot]) -> some View {
+        NavigationSplitView {
+            Group {
+                if mode == .editTrial, let folder {
+                    List(catalog.clips.filter { $0.file != nil }) { clip in
+                        TrialClipCard(folder: folder, clip: clip, selected: trialSelection?.segment == clip.id) {
+                            trialSelection = TrialSelection(clip: clip, fraction: $0)
+                        }
+                    }
+                    .id(folder)
+                } else {
+                    List(files, selection: $selection) { file in
+                        Text(file.relativePath)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(file.relativePath)
+                            .tag(file)
+                    }
+                }
+            }
+            .overlay {
+                if store.opening {
+                    ProgressView("正在讀取素材資料夾")
+                } else if let error = store.error ?? importError {
+                    ContentUnavailableView("無法開啟專案", systemImage: "exclamationmark.triangle",
+                                           description: Text(error))
+                } else if folder != nil && files.isEmpty {
+                    ContentUnavailableView("沒有影片", systemImage: "film",
+                                           description: Text("支援 MOV、MP4"))
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 220, ideal: 290)
+        } detail: {
+            if mode == .editTrial, let folder, let trialSelection {
+                let place = catalog.shots.firstIndex { catalog.clip(ofCard: $0.card)?.id == trialSelection.segment }
+                TrialPreviewView(folder: folder, selection: trialSelection, trim: place.map { catalog.shots[$0].trim },
+                                 sequence: place == nil ? onBoard + [TimelineShot(file: trialSelection.file)] : onBoard,
+                                 position: place ?? onBoard.count, soundtrack: soundtrack, effects: $effects,
+                                 setTrim: { trim in
+                                     store.edit("調整取景", gesture: trialSelection.segment.uuidString) {
+                                         $0.setTrim(trim, for: trialSelection.segment)
+                                     }
+                                 }, endTrim: store.endGesture)
+                    .id(trialSelection.segment)
+            } else if mode == .timeline, let folder, !played.isEmpty {
+                TimelineView(folder: folder, shots: played, soundtrack: soundtrack,
+                             effects: $effects, export: export) { editingMusic = true }
+                    .id(ComparisonView.Request(folder: folder, files: played.map(\.file)))
+            } else if mode == .comparison, let folder, !selectedFiles.isEmpty {
+                ComparisonView(folder: folder, files: selectedFiles)
+                    .id(ComparisonView.Request(folder: folder, files: selectedFiles))
+            } else {
+                ContentUnavailableView(
+                    folder == nil ? "開啟素材資料夾" : "選取影片",
+                    systemImage: folder == nil ? "folder" : "film",
+                    description: folder != nil && mode != .editTrial ? Text("可選多部影片，依清單順序串接") : nil
+                )
+            }
+        }
     }
 }
 
@@ -490,11 +510,14 @@ private struct ComparisonView: View {
 
 struct PlayerSurface: NSViewRepresentable {
     let player: AVPlayer
+    /// Shows HDR footage like the stills and the finished film, which are SDR.
+    var standardRange = false
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         let layer = AVPlayerLayer(player: player)
         layer.videoGravity = .resizeAspect
+        if standardRange { layer.preferredDynamicRange = .standard }
         view.layer = layer
         view.wantsLayer = true
         return view

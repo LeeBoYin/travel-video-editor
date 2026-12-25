@@ -35,11 +35,26 @@ actor SourcePreviewReader: SourcePreviewReading {
     private let file: URL
     private let imageLimit: CGFloat
     private let trimRange: CMTimeRange?
+    private let window: CMTimeRange?
+    private let proxy: MediaFile?
     private var access: MediaFolderAccess?
     private var original: OriginalVideo?
 
     init(folder: URL, file: URL, imageLimit: CGFloat, trimRange: CMTimeRange? = nil) {
+        self.init(folder: folder, file: file, imageLimit: imageLimit, trimRange: trimRange, window: nil, proxy: nil)
+    }
+
+    /// Fractions cover only `window`. Approximate frames may come from the camera's proxy, exact ones never do.
+    init(folder: URL, media: MediaFile, imageLimit: CGFloat, window: CMTimeRange?) {
+        self.init(folder: folder, file: media.url, imageLimit: imageLimit, trimRange: nil, window: window,
+                  proxy: media.proxy == nil ? nil : media)
+    }
+
+    private init(folder: URL, file: URL, imageLimit: CGFloat, trimRange: CMTimeRange?, window: CMTimeRange?,
+                 proxy: MediaFile?) {
         self.trimRange = trimRange
+        self.window = window
+        self.proxy = proxy
         self.folder = folder
         self.file = file
         self.imageLimit = imageLimit
@@ -52,7 +67,7 @@ actor SourcePreviewReader: SourcePreviewReading {
             video = original
         } else {
             if access == nil { access = MediaFolderAccess(folder) }
-            video = try await OriginalVideo.load(url: file)
+            video = try await VideoCache.shared.video(at: file)
             try Task.checkCancellation()
             original = video
         }
@@ -68,6 +83,10 @@ actor SourcePreviewReader: SourcePreviewReading {
             // Recover the integer output tick before adding the exact edit offset.
             let frame = Int64((fraction * Double(capacity - 1)).rounded())
             requested = trimRange.start + RenderPlan.time(atFrame: frame)
+        } else if let window {
+            let tick = CMTime(value: 1, timescale: 600_000)
+            let offset = CMTime(value: Int64((window.duration.seconds * fraction * 600_000).rounded()), timescale: 600_000)
+            requested = max(window.start, min(window.end - tick, window.start + offset))
         } else {
             let offsetTicks = Int64(((end - start).seconds * fraction * 600_000).rounded())
             requested = min(end, start + CMTime(value: offsetTicks, timescale: 600_000))
@@ -80,29 +99,31 @@ actor SourcePreviewReader: SourcePreviewReading {
         let tick = min(CMTime(value: 1, timescale: 600_000),
                        CMTimeMultiplyByRatio(range.duration, multiplier: 1, divisor: 2))
         let target = min(max(requested, range.start), range.end - tick)
-        guard let expected = locateSample(in: video, edit: edit, at: target) else {
+        guard let expected = video.sample(at: target) else {
             throw SourcePreviewError.sampleUnavailable
         }
+        var copy: OriginalVideo?
+        if !exact, let proxy { copy = await VideoCache.shared.proxy(of: proxy) }
 
-        let generator = AVAssetImageGenerator(asset: video.asset)
+        let generator = AVAssetImageGenerator(asset: (copy ?? video).asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: imageLimit, height: imageLimit)
         let tolerance = CMTime(value: 1, timescale: 8)
-        generator.requestedTimeToleranceBefore = exact ? .zero : min(tolerance, expected.time - range.start)
-        generator.requestedTimeToleranceAfter = exact ? .zero : min(tolerance, range.end - tick - expected.time)
+        generator.requestedTimeToleranceBefore = exact ? .zero : min(tolerance, expected.start - range.start)
+        generator.requestedTimeToleranceAfter = exact ? .zero : min(tolerance, range.end - tick - expected.start)
         let result = try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return try await generator.image(at: expected.time)
+            return try await generator.image(at: expected.start)
         } onCancel: {
             generator.cancelAllCGImageGeneration()
         }
         try Task.checkCancellation()
         let actualPTS: CMTime
-        if result.actualTime == expected.time {
+        if result.actualTime == expected.start || copy != nil {
             actualPTS = expected.pts
         } else if !exact, range.containsTime(result.actualTime),
-                  let actual = locateSample(in: video, edit: edit, at: result.actualTime),
-                  actual.time == result.actualTime {
+                  let actual = video.sample(at: result.actualTime),
+                  actual.start == result.actualTime {
             actualPTS = actual.pts
         } else {
             throw SourcePreviewError.sampleUnavailable
@@ -114,16 +135,6 @@ actor SourcePreviewReader: SourcePreviewReading {
 
     private func distance(_ time: CMTime, to range: CMTimeRange) -> CMTime {
         max(.zero, range.start - time, time - range.end)
-    }
-
-    private func locateSample(
-        in video: OriginalVideo, edit: VideoTrackTiming.Edit, at time: CMTime
-    ) -> (time: CMTime, pts: CMTime)? {
-        guard let mediaTime = edit.mediaTime(atPlaybackTime: time),
-              let cursor = video.track.makeSampleCursor(presentationTimeStamp: mediaTime),
-              let sampleTime = edit.playbackTime(forSamplePTS: cursor.presentationTimeStamp,
-                                                 duration: cursor.currentSampleDuration) else { return nil }
-        return (sampleTime, cursor.presentationTimeStamp)
     }
 }
 
@@ -167,6 +178,13 @@ final class SourcePreview {
         close()
         self.reader = reader
         settle(at: fraction)
+    }
+
+    /// Changes the clip but leaves the last picture up until the new one arrives, so skimming does not flash.
+    func replace(_ reader: any SourcePreviewReading, at fraction: Double, moving: Bool) {
+        stop()
+        self.reader = reader
+        if moving { move(to: fraction) } else { settle(at: fraction) }
     }
 
     func move(to value: Double) {

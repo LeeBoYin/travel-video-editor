@@ -4,13 +4,12 @@ import VideoToolbox
 /// Captured before showing the save panel. Never consult the live player during an export.
 struct ExportSnapshot {
     let folder: URL
-    let files: [MediaFile]
-    let trims: [URL: SlipTrim]
+    let shots: [TimelineShot]
     let soundtrack: Soundtrack
     let effects: RenderPlan.Effects
 
     func timeline() async throws -> Timeline {
-        try await Timeline.build(files: files, trims: trims, music: soundtrack.url, effects: effects,
+        try await Timeline.build(shots: shots, music: soundtrack.url, effects: effects,
                                  transition: soundtrack.transition, gains: soundtrack.gains)
     }
 }
@@ -36,7 +35,7 @@ enum MP4Exporter {
         try Task.checkCancellation()
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4",
               !manager.fileExists(atPath: destination.path) else { throw Failure.destination }
-        for url in snapshot.files.map(\.url) + music {
+        for url in snapshot.shots.map(\.file.url) + music {
             guard manager.fileExists(atPath: url.path) else {
                 throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path])
             }

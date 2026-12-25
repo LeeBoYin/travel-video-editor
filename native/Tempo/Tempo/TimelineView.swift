@@ -4,8 +4,7 @@ import UniformTypeIdentifiers
 
 struct TimelineView: View {
     let folder: URL
-    let files: [MediaFile]
-    let trims: [URL: SlipTrim]
+    let shots: [TimelineShot]
     @Binding var soundtrack: Soundtrack
     @Binding var effects: RenderPlan.Effects
     var initialPreview: Int? = nil
@@ -17,7 +16,7 @@ struct TimelineView: View {
         let transition: AudioTransition
         let gains: [Int: Float]
         let effects: RenderPlan.Effects
-        let trims: [URL: SlipTrim]
+        let shots: [TimelineShot]
     }
 
     @State private var playback = TimelinePlayback()
@@ -81,10 +80,10 @@ struct TimelineView: View {
         }
         .padding()
         .task(id: Request(music: soundtrack.url, transition: soundtrack.transition,
-                          gains: soundtrack.gains, effects: effects, trims: trims)) {
+                          gains: soundtrack.gains, effects: effects, shots: shots)) {
             scrub = nil
             let requested = soundtrack
-            await playback.load(folder: folder, files: files, trims: trims, soundtrack: requested,
+            await playback.load(folder: folder, shots: shots, soundtrack: requested,
                                 effects: effects, initialPreview: initialPreview)
             if !Task.isCancelled, requested != soundtrack { playback.updateMix(soundtrack) }
         }
@@ -98,7 +97,7 @@ struct TimelineView: View {
 
     private func chooseDestination(_ export: ExportController) {
         guard !export.isRunning else { return }
-        let snapshot = ExportSnapshot(folder: folder, files: files, trims: trims,
+        let snapshot = ExportSnapshot(folder: folder, shots: shots,
                                       soundtrack: soundtrack, effects: effects)
         let panel = NSSavePanel()
         let delegate = ExportSavePanelDelegate()
@@ -137,7 +136,7 @@ struct TimelineView: View {
                 .monospacedDigit()
         }
         HStack {
-            Text("\(files.count) 段").foregroundStyle(.secondary)
+            Text("\(shots.count) 段").foregroundStyle(.secondary)
             Text(plan.sourcePosition(atOutputFrame: frame)?.sourceID ?? "")
                 .lineLimit(1).truncationMode(.middle)
             Spacer()
@@ -153,20 +152,20 @@ struct TimelineView: View {
             Picker("試看", selection: Binding(get: { index }, set: {
                 playback.seek(plan.segments[$0].outputFrames.lowerBound)
             })) {
-                ForEach(files.indices, id: \.self) { i in
+                ForEach(shots.indices, id: \.self) { i in
                     Text("第 \(i + 1) 段").tag(i)
                 }
             }.fixedSize()
             Button("接縫試看 C") { playback.preview(playback.targetIndex) }
                 .keyboardShortcut("c", modifiers: [])
             Button("只看下一切點") { playback.preview(playback.targetIndex, focused: true) }
-                .disabled(index + 1 == files.count)
+                .disabled(index + 1 == shots.count)
             if playback.previewRange != nil {
                 Button("回到連播") { playback.seek(playback.frame) }
             }
         }
         .disabled(scrub != nil)
-        if effects.dissolveFrames > 0, plan.dissolveCuts.count < files.count - 1 {
+        if effects.dissolveFrames > 0, plan.dissolveCuts.count < shots.count - 1 {
             let skipped = plan.segments.dropLast().enumerated().compactMap { i, segment in
                 plan.dissolveCuts[segment.outputFrames.upperBound] == nil ? String(i + 1) : nil
             }

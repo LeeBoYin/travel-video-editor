@@ -35,7 +35,7 @@ extension TimelineTests {
         let playback = TimelinePlayback()
         defer { playback.close() }
         let files = (0..<3).map { MediaFile(url: url, relativePath: String($0)) }
-        await playback.load(folder: url.deletingLastPathComponent(), files: files, trims: [:],
+        await playback.load(folder: url.deletingLastPathComponent(), shots: files.map { TimelineShot(file: $0) },
                             soundtrack: .init(), effects: .init())
         let item = try XCTUnwrap(playback.player.currentItem)
         playback.seek(120)
@@ -60,12 +60,12 @@ extension TimelineTests {
 
         playback.preview(1, focused: true)
         let older = Task { @MainActor in
-            await playback.load(folder: url.deletingLastPathComponent(), files: files, trims: [:],
+            await playback.load(folder: url.deletingLastPathComponent(), shots: files.map { TimelineShot(file: $0) },
                                 soundtrack: .init(transition: .init(milliseconds: 300)), effects: .init())
         }
         await Task.yield()
         older.cancel()
-        await playback.load(folder: url.deletingLastPathComponent(), files: files, trims: [:],
+        await playback.load(folder: url.deletingLastPathComponent(), shots: files.map { TimelineShot(file: $0) },
                             soundtrack: .init(transition: .init(milliseconds: 800, curve: .linear)),
                             effects: .init())
         await older.value
@@ -76,7 +76,7 @@ extension TimelineTests {
         XCTAssertTrue(playback.playing)
         playback.toggle()
         let pausedAt = playback.frame
-        await playback.load(folder: url.deletingLastPathComponent(), files: files, trims: [:],
+        await playback.load(folder: url.deletingLastPathComponent(), shots: files.map { TimelineShot(file: $0) },
                             soundtrack: .init(transition: .init(milliseconds: 500)), effects: .init())
         XCTAssertFalse(playback.playing)
         XCTAssertEqual(playback.frame, pausedAt)

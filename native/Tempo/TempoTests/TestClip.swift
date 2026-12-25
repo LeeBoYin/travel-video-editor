@@ -1,12 +1,21 @@
 import AVFoundation
 import XCTest
+@testable import Tempo
+
+extension ExportSnapshot {
+    init(folder: URL, files: [MediaFile], trims: [URL: SlipTrim], soundtrack: Soundtrack, effects: RenderPlan.Effects) {
+        self.init(folder: folder, shots: files.map { TimelineShot(file: $0, trim: trims[$0.url]) },
+                  soundtrack: soundtrack, effects: effects)
+    }
+}
 
 func writeTestClip(
     to url: URL,
     sessionStart: CMTime = .zero,
     sampleTicks: [Int64] = Array(0..<8),
     endTick: Int64 = 8,
-    portrait: Bool = false
+    portrait: Bool = false,
+    captured: Date? = nil
 ) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let width = portrait ? 96 : 64
@@ -22,6 +31,12 @@ func writeTestClip(
         kCVPixelBufferHeightKey as String: height
     ])
     if portrait { input.transform = CGAffineTransform(rotationAngle: .pi / 2) }
+    if let captured {
+        let item = AVMutableMetadataItem()
+        item.identifier = .quickTimeMetadataCreationDate
+        item.value = captured.ISO8601Format() as NSString
+        writer.metadata = [item]
+    }
     writer.add(input)
     guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     writer.startSession(atSourceTime: sessionStart)

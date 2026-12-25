@@ -9,6 +9,13 @@ struct Soundtrack: Equatable {
     var gains: [Int: Float] = [:]
 }
 
+/// One picture in the film. A file may appear several times with different framing.
+struct TimelineShot: Hashable {
+    let file: MediaFile
+    /// Nil plays the first two seconds.
+    var trim: SlipTrim? = nil
+}
+
 /// Keep the composition and mix usable by both AVPlayerItem and an export session.
 struct Timeline {
     let plan: RenderPlan
@@ -27,17 +34,20 @@ struct Timeline {
                      geometry: geometry, frameCount: window.frameCount, playableRange: playable)
     }
 
-    static func build(files: [MediaFile], trims: [URL: SlipTrim], music: URL?,
+    static func build(shots: [TimelineShot], music: URL?,
                       effects: RenderPlan.Effects = .init(), transition: AudioTransition = .init(),
                       gains: [Int: Float] = [:]) async throws -> Timeline {
         var sources: [RenderPlan.SourceID: OriginalVideo] = [:]
         var clips: [RenderPlan.Clip] = []
-        for file in files {
+        for shot in shots {
             try Task.checkCancellation()
-            let source = try await OriginalVideo.load(url: file.url)
+            let file = shot.file
+            let source: OriginalVideo
+            if let loaded = sources[file.relativePath] { source = loaded }
+            else { source = try await OriginalVideo.load(url: file.url) }
             sources[file.relativePath] = source
             clips.append(try clip(file: file, geometry: source.geometry,
-                                  ranges: source.playableTimeRanges, trim: trims[file.url]))
+                                  ranges: source.playableTimeRanges, trim: shot.trim))
         }
         let plan = try RenderPlan(clips: clips, effects: effects)
         let composition = AVMutableComposition()
@@ -95,7 +105,7 @@ final class TimelinePlayback {
     private(set) var previewIndex: Int?
     private(set) var previewRange: Range<Int64>?
 
-    func load(folder: URL, files: [MediaFile], trims: [URL: SlipTrim], soundtrack: Soundtrack,
+    func load(folder: URL, shots: [TimelineShot], soundtrack: Soundtrack,
               effects: RenderPlan.Effects, initialPreview: Int? = nil) async {
         guard !Task.isCancelled else { return }
         // Retain the request across multiple cancelled builds while comparing settings.
@@ -106,7 +116,7 @@ final class TimelinePlayback {
         let token = revision
         let resources = ([folder] + [soundtrack.url].compactMap { $0 }).map(MediaFolderAccess.init)
         do {
-            let result = try await Timeline.build(files: files, trims: trims, music: soundtrack.url, effects: effects,
+            let result = try await Timeline.build(shots: shots, music: soundtrack.url, effects: effects,
                                                   transition: soundtrack.transition, gains: soundtrack.gains)
             guard token == revision, !Task.isCancelled else { return }
             let mix = await result.audio.previewMix(soundtrack)

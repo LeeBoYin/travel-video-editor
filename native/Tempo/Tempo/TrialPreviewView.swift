@@ -3,13 +3,27 @@ import SwiftUI
 
 struct TrialSelection {
     let id = UUID()
+    let segment: UUID
     let file: MediaFile
+    /// Position within the whole file.
     let fraction: Double
+
+    init?(clip: Catalog.Clip, fraction: Double) {
+        guard let file = clip.file else { return nil }
+        self.file = file
+        segment = clip.id
+        guard let range = clip.range, let footage = clip.footage, footage.duration > .zero else {
+            self.fraction = fraction
+            return
+        }
+        self.fraction = (range.start - footage.start).seconds / footage.duration.seconds
+            + fraction * range.duration.seconds / footage.duration.seconds
+    }
 }
 
 struct TrialClipCard: View {
     let folder: URL
-    let file: MediaFile
+    let clip: Catalog.Clip
     let selected: Bool
     let select: (Double) -> Void
 
@@ -46,7 +60,7 @@ struct TrialClipCard: View {
                         .strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2)
                         .allowsHitTesting(false)
                 }
-                Text(file.relativePath)
+                Text("\(clip.number)  \(clip.name)")
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -54,10 +68,11 @@ struct TrialClipCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(file.relativePath)
+        .help(clip.file?.relativePath ?? clip.name)
         .padding(.vertical, 4)
         .onAppear {
-            preview.select(SourcePreviewReader(folder: folder, file: file.url, imageLimit: 360))
+            guard let file = clip.file else { return }
+            preview.select(SourcePreviewReader(folder: folder, media: file, imageLimit: 360, window: clip.range))
         }
         .onDisappear {
             preview.close()
@@ -70,8 +85,8 @@ struct TrialPreviewView: View {
     let folder: URL
     let selection: TrialSelection
     let trim: SlipTrim?
-    let sequence: [MediaFile]
-    let trims: [URL: SlipTrim]
+    let sequence: [TimelineShot]
+    let position: Int
     @Binding var soundtrack: Soundtrack
     @Binding var effects: RenderPlan.Effects
     let setTrim: (SlipTrim) -> Void
@@ -92,7 +107,7 @@ struct TrialPreviewView: View {
                 HStack {
                     Button("接縫試看 C") { showingCut = true }
                         .keyboardShortcut("c", modifiers: [])
-                    Text("依清單順序 · 共 \(sequence.count) 段").foregroundStyle(.secondary)
+                    Text("依故事板順序 · 共 \(sequence.count) 段").foregroundStyle(.secondary)
                 }
                 if editing, let current = trim {
                     if effects.dissolveFrames > 0 {
@@ -125,8 +140,8 @@ struct TrialPreviewView: View {
         }
         .sheet(isPresented: $showingCut) {
             VStack {
-                TimelineView(folder: folder, files: sequence, trims: trims, soundtrack: $soundtrack,
-                             effects: $effects, initialPreview: sequence.firstIndex(of: selection.file))
+                TimelineView(folder: folder, shots: sequence, soundtrack: $soundtrack,
+                             effects: $effects, initialPreview: position)
                 Button("回到試剪") { showingCut = false }.keyboardShortcut(.cancelAction)
             }.padding(.bottom).frame(minWidth: 660, minHeight: 560)
         }

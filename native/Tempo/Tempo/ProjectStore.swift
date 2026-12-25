@@ -17,7 +17,9 @@ final class ProjectStore {
 
     private(set) var folder: URL?
     private(set) var files: [MediaFile] = []
-    private(set) var project = Project()
+    private(set) var project = Project() { didSet { catalog = Catalog(project, files: files) } }
+    /// The project in the order the picking and storyboard views show it.
+    private(set) var catalog = Catalog()
     private(set) var saveState = SaveState.saved
     private(set) var opening = false
     private(set) var error: String?
@@ -26,6 +28,8 @@ final class ProjectStore {
     var recovery: Recovery?
     /// The window's manager, so Edit > Undo and text fields keep their standard behavior.
     @ObservationIgnored weak var undoManager: UndoManager?
+    /// Called after undo or redo with the state before and after.
+    @ObservationIgnored var didRestore: ((Project, Project) -> Void)?
 
     @ObservationIgnored private let bookmarks: FolderBookmarks
     @ObservationIgnored private let makeDisk: @Sendable (URL) -> ProjectDisk
@@ -62,6 +66,7 @@ final class ProjectStore {
         folder = url
         reading?.cancel()
         unreadable = []
+        await VideoCache.shared.clear()
         files = []
         project = Project()
         saveState = .saved
@@ -72,8 +77,15 @@ final class ProjectStore {
         let disk = makeDisk(url)
         self.disk = disk
         do {
-            let listing = try await Task.detached { try MediaFolder.files(in: url) }.value
+            var listing = try await Task.detached { try MediaFolder.files(in: url) }.value
             let loaded = try await disk.load()
+            guard token == generation else { return }
+            // Read before showing the library, so its order does not change under the user.
+            var dated: Set<String> = []
+            if case .project(let project) = loaded {
+                dated = Set(project.sources.filter { $0.captured != nil }.map(\.path))
+            }
+            listing = await MediaFolder.datingCaptures(of: listing, except: dated)
             guard token == generation else { return }
             files = listing
             bookmarks.remember(url)
@@ -125,7 +137,7 @@ final class ProjectStore {
                 let found = await withTaskGroup(of: (UUID, [MediaRange]?).self) { group in
                     for (id, url) in batch {
                         group.addTask {
-                            let ranges = try? await OriginalVideo.load(url: url).playableTimeRanges
+                            let ranges = try? await VideoCache.shared.video(at: url).playableTimeRanges
                             return (id, ranges.flatMap { $0.isEmpty ? nil : $0.map(MediaRange.init) })
                         }
                     }
@@ -151,32 +163,50 @@ final class ProjectStore {
     // MARK: Editing
 
     /// Pass the same `gesture` while a drag continues to get one undo step, then call `endGesture`.
-    func edit(_ name: String, gesture: String? = nil, _ change: (inout Project) -> Void) {
-        guard isReady else { return }
+    /// Nothing changes when `change` throws.
+    @discardableResult
+    func edit<T>(_ name: String, gesture: String? = nil, _ change: (inout Project) throws -> T) rethrows -> T? {
+        guard isReady else { return nil }
         var next = project
-        change(&next)
-        guard next != project else { return }
+        let result = try change(&next)
+        guard next != project else { return result }
         let continues = gesture != nil && gesture == self.gesture
         self.gesture = gesture
         if !continues { registerUndo(name, restoring: project) }
         project = next
         scheduleSave()
+        return result
     }
 
     func endGesture() { gesture = nil }
 
     private func registerUndo(_ name: String, restoring old: Project) {
-        undoManager?.registerUndo(withTarget: self) { store in
+        guard let undoManager else { return }
+        // Two quick keys may land in one run loop pass, which would become one step. A group of its own keeps
+        // them apart. Closing the automatic group by hand would make the next registration throw.
+        let automatic = undoManager.groupsByEvent
+        let separate = automatic && undoManager.groupingLevel == 0 && !undoManager.isUndoing && !undoManager.isRedoing
+        if separate {
+            undoManager.groupsByEvent = false
+            undoManager.beginUndoGrouping()
+        }
+        undoManager.registerUndo(withTarget: self) { store in
             MainActor.assumeIsolated {
                 store.gesture = nil
-                store.registerUndo(name, restoring: store.project)
+                let replaced = store.project
+                store.registerUndo(name, restoring: replaced)
                 var restored = old
-                restored.copyMedia(from: store.project)
+                restored.copyMedia(from: replaced)
                 store.project = restored
                 store.scheduleSave()
+                store.didRestore?(replaced, restored)
             }
         }
-        undoManager?.setActionName(name)
+        undoManager.setActionName(name)
+        if separate {
+            undoManager.endUndoGrouping()
+            undoManager.groupsByEvent = automatic
+        }
     }
 
     // MARK: Music

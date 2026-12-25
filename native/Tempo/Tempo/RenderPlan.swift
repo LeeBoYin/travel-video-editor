@@ -168,6 +168,12 @@ struct RenderPlan {
         return boundary.isNumeric ? boundary.value : nil
     }
 
+    static func firstFrame(atOrAfter time: CMTime) -> Int64? {
+        guard time.isNumeric, time.epoch == 0, time >= .zero else { return nil }
+        let boundary = time.convertScale(framesPerSecond, method: .roundTowardPositiveInfinity)
+        return boundary.isNumeric ? boundary.value : nil
+    }
+
     /// Capacity for an original range. Use absolute boundaries to place edits.
     static func wholeFrames(inSourceDuration duration: CMTime) -> Int64? {
         guard duration.isNumeric, duration.epoch == 0, duration >= .zero else { return nil }

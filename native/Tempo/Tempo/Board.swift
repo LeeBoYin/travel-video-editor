@@ -107,6 +107,7 @@ extension Project {
             // An automatic card stays inside its segment. A framed one may cross a split.
             let inside = playable.map { segment.range?.timeRange.intersection($0) ?? $0 }
             let span: CMTimeRange?, window: CMTimeRange?
+            // Whole output frames inside the window, so a shot never shows the picture before a split.
             if let start = card.start?.time {
                 span = playable.first { $0.containsTime(start) }
                 window = span
@@ -115,9 +116,11 @@ extension Project {
                 span = window.flatMap { inner in playable.first { $0.containsTimeRange(inner) } }
             }
             guard let span, let window, window.duration > .zero,
-                  let capacity = RenderPlan.wholeFrames(inSourceDuration: window.duration), capacity > 0,
-                  let start = RenderPlan.frame(atAbsoluteBoundary: (card.start?.time ?? window.start) - span.start)
+                  let first = RenderPlan.firstFrame(atOrAfter: window.start - span.start),
+                  let last = RenderPlan.wholeFrames(inSourceDuration: window.end - span.start), last > first,
+                  let start = card.start.map({ RenderPlan.frame(atAbsoluteBoundary: $0.time - span.start) }) ?? first
             else { return nil }
+            let capacity = last - first
 
             var frames: Int64, status: Shot.Status
             switch card.length {

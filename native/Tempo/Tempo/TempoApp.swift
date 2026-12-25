@@ -7,16 +7,17 @@ struct TempoApp: App {
     var body: some Scene {
         // One window: two editors on one project file would overwrite each other.
         Window("Tempo", id: "main") {
-            ContentView(store: delegate.store)
+            ContentView(store: delegate.store, reviewer: delegate.reviewer)
                 .preferredColorScheme(.dark)
         }
-        .defaultSize(width: 900, height: 650)
+        .defaultSize(width: 1280, height: 800)
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = ProjectStore()
+    private(set) lazy var reviewer = Reviewer(store: store)
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 

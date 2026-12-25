@@ -14,6 +14,8 @@ struct Project: Codable, Equatable {
         var fileSize: Int64?
         /// Uninterrupted spans in asset playback time. Nil until the media has been read.
         var playable: [MediaRange]?
+        /// Shooting time in whole seconds. Decides the order in the library and on an automatic board.
+        var captured: Date?
     }
 
     /// A separately reviewable part of a source. Splitting adds segments, never files.
@@ -23,6 +25,8 @@ struct Project: Codable, Equatable {
         /// Nil covers the whole source, so review does not have to wait for media loading.
         var range: MediaRange?
         var mark = Mark.unreviewed
+        /// Grows with every review, so the latest one can be taken back after reopening.
+        var reviewed: Int?
     }
 
     /// One use of a segment on the storyboard.
@@ -188,6 +192,7 @@ extension Project {
     init(data: Data) throws {
         struct Header: Decodable { let schemaVersion: Int }
         let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
         let version = try decoder.decode(Header.self, from: data).schemaVersion
         guard version <= Self.currentVersion else { throw FormatError.newer(version) }
         guard version == Self.currentVersion else { throw FormatError.unsupported(version) }
@@ -198,6 +203,7 @@ extension Project {
     func encoded() throws -> Data {
         try validate()
         let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(self)
         guard try Project(data: data) == self else { throw FormatError.broken("寫入後無法還原") }
@@ -235,6 +241,11 @@ extension Project {
         try require(Set(sources.map(\.path)).count == sources.count, "來源路徑重複")
         try require(sources.allSatisfy { inFolder($0.path) && ($0.playable ?? []).allSatisfy(valid) }, "來源無效")
         try require(segments.allSatisfy { sourceIDs.contains($0.source) && ($0.range.map(valid) ?? true) }, "子素材無效")
+        for parts in Dictionary(grouping: segments, by: \.source).values where parts.count > 1 {
+            let ranges = parts.compactMap { $0.range?.timeRange }.sorted { $0.start < $1.start }
+            try require(ranges.count == parts.count && zip(ranges, ranges.dropFirst()).allSatisfy { $0.end <= $1.start },
+                        "子素材重疊")
+        }
         try require(cards.allSatisfy { segmentIDs.contains($0.segment) && positive($0.length)
             && (0...1).contains($0.volume) }, "卡片無效")
         try require(Set(cards.map(\.segment)) == Set(segments.filter { $0.mark == .keep }.map(\.id)), "留用與故事板不符")
@@ -254,6 +265,13 @@ extension Project {
         try require(musicGroups.flatMap(\.tracks).allSatisfy { ($0.path.map(inFolder) ?? true)
             && (0...1).contains($0.volume) }, "歌曲無效")
         try require(musicGroups.compactMap(\.rhythm).allSatisfy(\.isValid), "節奏無效")
+    }
+}
+
+extension Project.Source {
+    func isEarlier(than other: Self) -> Bool {
+        let (a, b) = (captured ?? .distantFuture, other.captured ?? .distantFuture)
+        return a == b ? path.utf8.lexicographicallyPrecedes(other.path.utf8) : a < b
     }
 }
 
@@ -282,21 +300,28 @@ extension Project {
             sources[index].path = file.relativePath
             fresh.removeAll { $0 == file }
         }
+        let captured = Dictionary(files.map { ($0.relativePath, $0.captured) }) { first, _ in first }
+        for index in sources.indices where sources[index].captured == nil {
+            sources[index].captured = captured[sources[index].path] ?? nil
+        }
         for file in fresh {
-            let source = Source(path: file.relativePath, fileSize: file.fileSize)
+            let source = Source(path: file.relativePath, fileSize: file.fileSize, captured: file.captured)
             sources.append(source)
             segments.append(Segment(source: source.id))
         }
     }
 
-    /// Keep places one card at the end of the first chapter. Any other mark takes the cards off the board.
+    /// Keep places one card on the board, by shooting time until the user arranges cards by hand.
+    /// Any other mark takes the cards off the board.
     mutating func mark(_ segment: UUID, as mark: Mark) {
         guard let index = segments.firstIndex(where: { $0.id == segment }), segments[index].mark != mark else { return }
         segments[index].mark = mark
+        segments[index].reviewed = mark == .unreviewed ? nil : (segments.compactMap(\.reviewed).max() ?? 0) + 1
         if mark == .keep {
             let card = Card(segment: segment)
+            let later = chapters[0].order == .auto ? firstCard(after: card) : nil
             cards.append(card)
-            chapters[0].cards.append(card.id)
+            chapters[0].cards.insert(card.id, at: later ?? chapters[0].cards.count)
         } else {
             let removed = Set(cards.filter { $0.segment == segment }.map(\.id))
             cards.removeAll { removed.contains($0.id) }
@@ -304,10 +329,25 @@ extension Project {
         }
     }
 
+    private func firstCard(after card: Card) -> Int? {
+        let source = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
+        let segment = Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) })
+        func place(_ card: Card) -> (source: Source, start: CMTime)? {
+            guard let part = segment[card.segment], let source = source[part.source] else { return nil }
+            return (source, card.start?.time ?? part.range?.start.time ?? .zero)
+        }
+        guard let new = place(card) else { return nil }
+        let known = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+        return chapters[0].cards.firstIndex { id in
+            guard let old = known[id].flatMap(place) else { return false }
+            return new.source.id == old.source.id ? new.start < old.start : new.source.isEarlier(than: old.source)
+        }
+    }
+
     /// Framing a shot also keeps it.
-    mutating func setTrim(_ trim: SlipTrim, for path: String) {
-        guard let source = sources.firstIndex(where: { $0.path == path }),
-              let segment = segments.first(where: { $0.source == sources[source].id }) else { return }
+    mutating func setTrim(_ trim: SlipTrim, for segment: UUID) {
+        guard let segment = segments.first(where: { $0.id == segment }),
+              let source = sources.firstIndex(where: { $0.id == segment.source }) else { return }
         let span = MediaRange(trim.playableRange)
         if sources[source].playable?.contains(span) != true {
             sources[source].playable = (sources[source].playable ?? []) + [span]

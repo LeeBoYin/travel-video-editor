@@ -100,9 +100,10 @@ actor ProjectDisk {
         // A deleted file is safe to recreate. Different content is not ours to replace.
         if let current, current != known { throw DiskError.changedOutside }
 
-        // The system picks a place from which the final swap is atomic.
+        // Ask for the existing package's volume. Some sandbox configurations create
+        // a placeholder when given a missing file, blocking the first exclusive move.
         let directory = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                        appropriateFor: file, create: true)
+                                        appropriateFor: package, create: true)
         defer { try? manager.removeItem(at: directory) }
         let draft = directory.appending(path: Self.fileName)
         try data.write(to: draft)

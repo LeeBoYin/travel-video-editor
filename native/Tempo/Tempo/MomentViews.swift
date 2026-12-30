@@ -21,7 +21,7 @@ final class Finder {
     @ObservationIgnored var changed: (Bool) -> Void = { _ in }
 
     func reason(for clip: Catalog.Clip) -> String? {
-        found?.first { $0.source == clip.segment.source }.map { $0.reasons.joined(separator: "，") }.flatMap { $0.isEmpty ? nil : $0 }
+        found?.first { $0.matches(clip) }.map { $0.reasons.joined(separator: "，") }.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     private func shots(_ store: ProjectStore) -> [MomentSearch.Shot] {
@@ -54,9 +54,17 @@ final class Finder {
             let video = try await Analyzer.video(of: clip.file)
             return try await Looking.picture(of: video, at: clip.range.start + CMTimeMultiplyByFloat64(clip.range.duration, multiplier: 0.5), size: size)
         }
-        let look: @Sendable (UUID) async -> Looking.View? = { id in await sights.view(id, picture) }
+        let look: @Sendable (UUID) async -> Looking.View? = { [clips] id in
+            guard let range = clips[id]?.range else { return nil }
+            return await sights.view(id, range: range, picture)
+        }
         var ask: (@Sendable (UUID) async -> Sight?)?
-        if LocalModel.state == .ready { ask = { id in await sights.sight(id, picture) } }
+        if LocalModel.state == .ready {
+            ask = { [clips] id in
+                guard let range = clips[id]?.range else { return nil }
+                return await sights.sight(id, range: range, picture)
+            }
+        }
         task = Task { [ask] in
             var first = true
             let answer = await search.find(Wish(words), look: look, ask: ask, draft: { list in
@@ -88,7 +96,7 @@ final class Finder {
             let distance = own.prints.lazy.flatMap { print in insight.prints.lazy.map { Insight.distance(print, $0) } }.min() ?? .infinity
             return distance < Self.reach ? (source, distance) : nil
         }.sorted { $0.1 < $1.1 }.prefix(13)
-        found = near.map { .init(id: $0.0, source: $0.0, score: -Double($0.1), reasons: $0.0 == clip.segment.source ? ["用這支找相似的"] : []) }
+        found = near.map { .init(id: $0.0, source: $0.0, score: -Double($0.1), reasons: $0.0 == clip.segment.source ? ["用這支找相似的"] : [], wholeSource: true) }
         note = near.count > 1 ? nil : "沒有相似的畫面。"
         changed(true)
     }

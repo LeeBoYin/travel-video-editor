@@ -1,3 +1,4 @@
+import CoreMedia
 import XCTest
 @testable import Tempo
 
@@ -85,5 +86,53 @@ final class MomentTests: XCTestCase {
         let none = await search([other]).find(Wish("抽筋"), look: { _ in nil }, ask: nil)
         XCTAssertTrue(none.found.isEmpty)
         XCTAssertNotNil(none.note)
+    }
+
+    func testMomentMatchesOnlyTheNotedPartButSimilarityMatchesTheWholeVideo() async throws {
+        var project = Project.withTestFolder
+        let range = CMTimeRange(start: .zero, duration: CMTime(value: 10, timescale: 1))
+        let source = Project.Source(location: .init(folder: testFolder.id, path: "a.mov"), playable: [MediaRange(range)])
+        project.sources = [source]
+        project.segments = [.init(source: source.id)]
+        let first = project.segments[0].id
+        let second = try project.split(first, at: CMTime(value: 5, timescale: 1))
+        project.segments[1].note = "快抽筋"
+        let clips = Catalog(project, files: []).clips
+        let shots = clips.map { MomentSearch.Shot(id: $0.id, source: $0.segment.source, time: nil,
+                                                  context: nil, text: $0.segment.note ?? "") }
+        let answer = await search(shots).find(Wish("抽筋"), look: { _ in nil }, ask: nil)
+        let match = try XCTUnwrap(answer.found.first)
+        XCTAssertEqual(clips.filter(match.matches).map(\.id), [second])
+        let similar = Found(id: source.id, source: source.id, score: 1, reasons: [], wholeSource: true)
+        XCTAssertEqual(clips.filter(similar.matches).map(\.id), [first, second])
+    }
+
+    func testDepartureWithoutTrackRespectsFourAMBoundaryInUnsortedClips() async {
+        var project = Project()
+        project.zone = 0
+        let four = floor(noon / 86400) * 86400 + 4 * 3600
+        let before = shot(four - 3600, 0, 0), after = shot(four, 0, 0), late = shot(four + 1800, 0, 0)
+        let search = MomentSearch([late, before, after], clock: TripClock(project, tracks: [:]), tracks: [])
+        let answer = await search.find(Wish("出發"), look: { _ in nil }, ask: nil)
+        XCTAssertEqual(Set(answer.found.map(\.id)), [before.id, after.id])
+    }
+
+    /// Compare Debug builds on the same Mac. Excludes fixture creation, video decoding and local AI.
+    func testDepartureSearchBaseline2289() async {
+        var project = Project.withTestFolder
+        project.zone = 0
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        project.sources = [.init(location: .init(folder: testFolder.id, path: "0.mov"), captured: start)]
+        let shots = (0..<2289).map { index in
+            MomentSearch.Shot(id: UUID(), source: UUID(), time: start.addingTimeInterval(Double(index) * 60),
+                              context: nil, text: "")
+        }
+        let clock = TripClock(project, tracks: [:])
+        let begin = ContinuousClock.now
+        let search = MomentSearch(shots, clock: clock, tracks: [])
+        let answer = await search.find(Wish("出發"), look: { _ in nil }, ask: nil)
+        print("Departure search (2289 clips, no tracks): \(begin.duration(to: .now))")
+        XCTAssertEqual(answer.found.count, MomentSearch.shown)
+        XCTAssertEqual(answer.found.first?.id, shots.first?.id)
     }
 }

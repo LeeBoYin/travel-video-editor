@@ -116,6 +116,41 @@ final class SplittingTests: XCTestCase {
         XCTAssertLessThanOrEqual(pick.range.end, time(20))
     }
 
+    func testJoinPreservesDistinctAnnotationsInFootageOrder() throws {
+        var (project, a) = sample()
+        let b = try project.split(a, at: time(5)), c = try project.split(b, at: time(10))
+        project.segments[0].tags = ["山景"]
+        project.segments[0].note = "清晨"
+        project.segments[1].title = "山屋"
+        project.segments[1].tags = ["山景", "出發"]
+        project.segments[1].note = "清晨"
+        project.segments[2].title = "稜線"
+        project.segments[2].tags = ["登頂"]
+        project.segments[2].note = "起霧了"
+        project.segments.reverse()
+        try project.join([c, b, a])
+        let saved = try Project(data: project.encoded())
+        XCTAssertEqual(saved.segments.count, 1)
+        let joined = try XCTUnwrap(saved.segments.first)
+        XCTAssertEqual(joined.title, "山屋 ／ 稜線")
+        XCTAssertEqual(joined.tags, ["山景", "出發", "登頂"])
+        XCTAssertEqual(joined.note, "清晨\n起霧了")
+    }
+
+    func testJoinDoesNotDuplicateInheritedTextOrResetClearedTags() throws {
+        var (project, a) = sample()
+        project.segments[0].title = "山屋"
+        project.segments[0].note = "想再來一次"
+        let before = project
+        let b = try project.split(a, at: time(5))
+        try project.join([a, b])
+        XCTAssertEqual(project, before)
+        let c = try project.split(a, at: time(5))
+        project.segments[1].tags = []
+        try project.join([a, c])
+        XCTAssertEqual(project.segments[0].tags, [])
+    }
+
     func testMergingExplainsWhatIsInTheWay() throws {
         var (project, a) = sample()
         let b = try project.split(a, at: time(5)), c = try project.split(b, at: time(10))

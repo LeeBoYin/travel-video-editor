@@ -38,3 +38,6 @@ tempo-project*.json
 
 # Private questionnaire responses
 /docs/feedback/
+
+# Xcode personal state
+xcuserdata/

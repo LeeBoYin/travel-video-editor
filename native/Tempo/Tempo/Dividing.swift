@@ -179,16 +179,13 @@ struct JoinedProject {
     }
 
     private mutating func joinSources(_ clocks: JoinedProject.Choice) {
-        struct File: Hashable { let name: String, size: Int64, time: Date }
-        func file(_ source: Project.Source) -> File? {
-            source.fileSize.flatMap { size in source.captured.map { File(name: source.name, size: size, time: $0) } }
-        }
+        // A shared source ID survives a split. Independent imports need a confirmed
+        // location: two cameras may have the same filename, byte count and time.
         var byPlace = Dictionary(uniqueKeysWithValues: project.sources.enumerated().map { ($1.location, $0) })
         let byID = Dictionary(uniqueKeysWithValues: project.sources.enumerated().map { ($1.id, $0) })
-        let byFile = Dictionary(project.sources.enumerated().compactMap { index, source in file(source).map { ($0, index) } }) { first, _ in first }
         for source in second.sources {
             let place = moved(source.location)
-            if let index = byID[source.id] ?? byPlace[place] ?? file(source).flatMap({ byFile[$0] }) {
+            if let index = byID[source.id] ?? byPlace[place] {
                 sourceOf[source.id] = project.sources[index].id
                 if project.sources[index].playable == nil { project.sources[index].playable = source.playable }
                 if source.wanted == true { project.sources[index].wanted = true }
@@ -339,10 +336,7 @@ struct JoinedProject {
             segment.reviewed = segment.mark == .unreviewed ? nil : all.filter { $0.mark == segment.mark }.compactMap(\.reviewed).max()
             let titles = [first, second].compactMap { $0.lazy.compactMap(\.title).first }
             segment.title = titles.first
-            let tags = all.compactMap(\.tags)
-            segment.tags = tags.isEmpty ? nil : tags.joined().reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
-            let notes = all.compactMap(\.note).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-            segment.note = notes.isEmpty ? nil : notes.joined(separator: "\n")
+            segment.mergeTagsAndNotes(from: all)
             return Part(segment: segment, mine: own, theirs: their, titles: titles.count == 2 && titles[0] != titles[1])
         }
     }

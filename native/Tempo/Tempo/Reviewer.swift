@@ -190,11 +190,9 @@ final class Reviewer {
 
     var visible: [Catalog.Clip] {
         let mark = filter.mark, all = narrowing.isEmpty, whole = filter == .slips ? catalog.slips : catalog.clips
-        var clips = mark == nil && all ? whole : whole.filter { (mark == nil || $0.mark == mark) && (all || narrowing.includes($0)) }
+        let clips = mark == nil && all ? whole : whole.filter { (mark == nil || $0.mark == mark) && (all || narrowing.includes($0)) }
         if let found = finder.found {
-            let bySource = Dictionary(grouping: clips, by: \.segment.source)
-            clips = found.flatMap { bySource[$0.source] ?? [] }
-            return clips
+            return found.flatMap { match in clips.filter(match.matches) }
         }
         guard stacks else { return clips }
         var shown: Set<UUID> = []
@@ -237,7 +235,7 @@ final class Reviewer {
     private func isListed(_ clip: Catalog.Clip) -> Bool {
         (filter.mark == nil || clip.mark == filter.mark) && narrowing.includes(clip)
             && (filter == .slips) == catalog.slips.contains { $0.id == clip.id }
-            && (finder.found?.contains { $0.source == clip.segment.source } ?? true)
+            && (finder.found?.contains { $0.matches(clip) } ?? true)
     }
 
     func exists(_ target: Target?) -> Bool {

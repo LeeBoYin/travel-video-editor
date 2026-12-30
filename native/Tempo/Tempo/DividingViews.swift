@@ -97,13 +97,13 @@ struct NewProjectsView: View {
     }
 }
 
-private extension Project {
-    var length: String { RenderPlan.time(atFrame: shots.map(\.frames).reduce(0, +)).clock }
+extension Project {
+    fileprivate var length: String { RenderPlan.time(atFrame: shots.map(\.frames).reduce(0, +)).clock }
 
     /// Files inside the package that some music of this film uses.
     var ownMusic: Set<String> { Set(musicGroups.flatMap { $0.tracks + ($0.draft?.tracks ?? []) }.compactMap(\.file)) }
 
-    func chapterName(_ id: UUID) -> String {
+    fileprivate func chapterName(_ id: UUID) -> String {
         chapters.first { $0.id == id }?.title ?? "第 \((chapterOrder.firstIndex(of: id) ?? 0) + 1) 章"
     }
 }

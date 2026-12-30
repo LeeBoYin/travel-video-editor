@@ -1,6 +1,22 @@
 import CoreMedia
 import Foundation
 
+extension Project.Segment {
+    /// Both joins preserve user edits in order. Nil tags allow automatic tags,
+    /// while an explicitly empty list means the user cleared them.
+    mutating func mergeTagsAndNotes(from parts: [Self]) {
+        let edited = parts.compactMap(\.tags)
+        var seen = Set<String>()
+        tags = edited.isEmpty ? nil : edited.joined().filter { seen.insert($0).inserted }
+        note = Self.joinedText(parts.compactMap(\.note), separator: "\n")
+    }
+
+    static func joinedText(_ values: [String], separator: String) -> String? {
+        var seen = Set<String>()
+        return values.isEmpty ? nil : values.filter { seen.insert($0).inserted }.joined(separator: separator)
+    }
+}
+
 /// Splitting and merging reviewable parts. The original files are never touched.
 extension Project {
     enum SplitProblem: LocalizedError, Equatable {
@@ -131,6 +147,8 @@ extension Project {
             .sorted { $0.range!.start.time < $1.range!.start.time } // Checked by joinProblem.
         let before = shots
         var joined = parts[0]
+        joined.title = Segment.joinedText(parts.compactMap(\.title), separator: " ／ ")
+        joined.mergeTagsAndNotes(from: parts)
         let range = CMTimeRange(start: joined.range!.start.time, end: parts.last!.range!.end.time)
         joined.range = range == sources.first { $0.id == joined.source }?.footage ? nil : MediaRange(range)
         joined.mark = parts.first { $0.mark != .unreviewed }?.mark ?? .unreviewed

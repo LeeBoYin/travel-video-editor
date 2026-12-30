@@ -49,6 +49,62 @@ final class InsightTests: XCTestCase {
         return (store, analyzer)
     }
 
+    private func twoNoisyShots() -> Project {
+        var project = Project.withTestFolder
+        project.merge(["a.mov", "b.mov"].map { MediaFile(url: folder.appending(path: $0), relativePath: $0) })
+        let duration = CMTime(value: 4, timescale: 1)
+        for i in project.sources.indices {
+            project.sources[i].playable = [MediaRange(CMTimeRange(start: .zero, duration: duration))]
+            project.mark(project.segments[i].id, as: .keep)
+            project.cards[i].length = .seconds(MediaTime(duration))
+        }
+        project.group(project.chapterOrder)
+        project.musicGroups[0].tracks = [.init(name: "short", duration: 3500)]
+        return project
+    }
+
+    func testAutomaticMuteRequiresFullMusicCoverage() {
+        var project = twoNoisyShots()
+        let noisy = Set(project.sources.map(\.id))
+        XCTAssertEqual(project.shots.map(\.frames), [240, 240])
+        project.quiet(noisy)
+        XCTAssertEqual(project.cards.map(\.muted), [false, false])
+        project.musicGroups[0].tracks[0].duration = 8000
+        project.quiet(noisy)
+        XCTAssertEqual(project.cards.map(\.muted), [true, true])
+        project.musicGroups[0].tracks[0].end = 7999
+        project.quiet(noisy)
+        XCTAssertEqual(project.cards.map(\.muted), [true, false])
+        project.musicGroups[0].tracks[0].volume = 0
+        project.quiet(noisy)
+        XCTAssertEqual(project.cards.map(\.muted), [false, false])
+        project.musicGroups[0].tracks = [.init(name: "unknown")]
+        project.quiet(noisy)
+        XCTAssertEqual(project.cards.map(\.muted), [false, false])
+    }
+
+    func testMusicLoopAndMissingSongRespectManualMute() {
+        var project = twoNoisyShots()
+        let noisy = Set(project.sources.map(\.id))
+        project.musicGroups[0].loops = true
+        let before = project
+        project.cards[1].muted = true
+        project.respectSound(from: before)
+        project.quiet(noisy)
+        XCTAssertEqual(project.cards.map(\.quieted), [true, false])
+        let film = project.cards.enumerated().map { index, card in
+            let start = Int64(index) * 240
+            return Catalog.FilmShot(card: card.id, frames: start..<(start + 240), picture: TimelineShot())
+        }
+        var gains = project.soundPlan(for: project.shots).gains
+        XCTAssertEqual(gains, [0: 0, 1: 0])
+        project.restoreUncoveredAudio(in: &gains, film: film, songs: [], ducks: [])
+        XCTAssertEqual(gains, [0: 0.3, 1: 0])
+        project.chapters[0].originalOnly = true
+        project.quiet(noisy)
+        XCTAssertEqual(project.cards.map(\.muted), [false, true])
+    }
+
     func testNoisyShotsKeepOnlyTheMusicUntilTheUserDecides() async throws {
         var cabin = insight([Looking.cabin], 0), waterfall = insight(["水"], 5), quiet = insight([Looking.cabin], 10)
         (cabin.loudness, waterfall.loudness, quiet.loudness) = (-24, -22, -48)

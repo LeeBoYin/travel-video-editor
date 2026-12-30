@@ -190,6 +190,7 @@ struct ProjectMenu: View {
 }
 
 private struct SaveStatusView: View {
+    @State private var confirmingReload = false
     let store: ProjectStore
 
     var body: some View {
@@ -203,12 +204,25 @@ private struct SaveStatusView: View {
                 Menu {
                     Text(message)
                     Button("再試一次") { Task { await store.flush() } }
-                    Button("放棄修改，重新載入檔案", role: .destructive) { Task { await store.reload() } }
+                    Button("另存副本…") {
+                        guard let directory = NewProjects.choosePlace(near: store.url, for: 1) else { return }
+                        Task {
+                            do {
+                                let copy = try await store.saveCopy(in: directory)
+                                NSWorkspace.shared.activateFileViewerSelecting([copy])
+                            } catch { store.problem = error.localizedDescription }
+                        }
+                    }
+                    Button("放棄修改，重新載入檔案", role: .destructive) { confirmingReload = true }
                 } label: {
                     Label("未儲存", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
                 .help(message)
             }
+        }
+        .confirmationDialog("放棄尚未儲存的修改並重新載入專案？", isPresented: $confirmingReload, titleVisibility: .visible) {
+            Button("放棄修改並重新載入", role: .destructive) { Task { await store.reload() } }
+            Button("取消", role: .cancel) {}
         }
         .labelStyle(.titleAndIcon)
         .padding(.horizontal, 8)

@@ -36,11 +36,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        store.commitDraft()
         guard store.saveState != .saved else { return .terminateNow }
         Task {
             await store.flush()
             guard case .failed(let message) = store.saveState else {
-                sender.reply(toApplicationShouldTerminate: true)
+                sender.reply(toApplicationShouldTerminate: store.saveState == .saved)
                 return
             }
             let alert = NSAlert()

@@ -50,7 +50,8 @@ final class ProjectStore {
     let analyzer: Analyzer?
     @ObservationIgnored private let bookmarks: Bookmarks
     @ObservationIgnored private let makeDisk: @Sendable (URL) -> ProjectDisk
-    @ObservationIgnored private var disk: ProjectDisk?
+    // isReady reads this first, before any other observable state on launch.
+    private var disk: ProjectDisk?
     @ObservationIgnored private var access: MediaFolderAccess?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var writing: Task<Void, Never>?
@@ -122,6 +123,7 @@ final class ProjectStore {
         }
         sound.ducks = catalog.sound.ducks
         sound.gains = catalog.sound.gains
+        project.restoreUncoveredAudio(in: &sound.gains, film: catalog.film, songs: sound.songs, ducks: sound.ducks)
         sound.transition = AudioTransition(milliseconds: project.soundJoin ?? Project.usualSoundJoin)
         return sound
     }
@@ -180,12 +182,6 @@ final class ProjectStore {
                 } else if let outer = known.first(where: { $0.1.contains(url) }) {
                     places[folder.id] = .init(folder: outer.0, path: MediaFolder.relativePath(of: url, in: outer.1) ?? "")
                 }
-            } else if let twin = project.folders.first(where: { $0.name == folder.name }) {
-                // Neither can be found now, but they hold the same file.
-                let files = Set(project.sources.filter { $0.location.folder == twin.id }.map { "\($0.path) \($0.fileSize ?? 0)" })
-                if other.sources.contains(where: { $0.location.folder == folder.id && files.contains("\($0.path) \($0.fileSize ?? 0)") }) {
-                    places[folder.id] = .init(folder: twin.id)
-                }
             }
         }
         return places
@@ -200,18 +196,38 @@ final class ProjectStore {
 
     /// Makes an empty project and opens it.
     func create(at url: URL) async {
+        let token = generation
+        commitDraft()
         await flush()
+        guard token == generation, canLeaveProject else { return }
         do {
             try await makeDisk(url).create(Project())
         } catch {
             problem = "無法建立專案：\(error.localizedDescription)"
             return
         }
+        guard token == generation else { return }
         await open(url)
     }
 
+    // Check synchronously after the last suspension. Another edit may have arrived during a write.
+    private var canLeaveProject: Bool {
+        guard saveState == .saved, draftOrigin == nil else {
+            if case .failed(let message) = saveState {
+                problem = "目前的專案尚未儲存，已取消切換。\n\(message)\n請從「未儲存」選單重試或另存副本。"
+            } else {
+                problem = "仍有變更尚未儲存，請稍後再試。"
+            }
+            return false
+        }
+        return true
+    }
+
     func open(_ url: URL) async {
+        let previous = generation
+        commitDraft()
         await flush()
+        guard previous == generation, canLeaveProject else { return }
         close()
         let token = generation
         access = MediaFolderAccess(url)
@@ -689,9 +705,12 @@ final class ProjectStore {
     var songURL: URL? { project.song.flatMap { url(of: $0) } }
 
     func url(of song: Project.Track) -> URL? {
-        if let file = song.file { return url?.appending(path: "Music/" + file) }
-        if let place = song.location { return links[place.folder]?.url.appending(path: place.path) }
-        return remembered(song.id)
+        let candidate: URL?
+        if let file = song.file { candidate = ownMusic(file) }
+        else if let place = song.location { candidate = links[place.folder]?.url.appending(path: place.path) }
+        else { candidate = remembered(song.id) }
+        guard let candidate, FileManager.default.isReadableFile(atPath: candidate.path) else { return nil }
+        return candidate
     }
 
     /// Describes a file the user picked, with permission to open it again later.
@@ -766,9 +785,26 @@ final class ProjectStore {
         await disk?.follow(to: moved)
     }
 
+    /// Make a separate recovery copy without clearing the original's conflict or undo history.
+    func saveCopy(in directory: URL) async throws -> URL {
+        commitDraft()
+        var copy = project
+        copy.id = UUID()
+        let music = try copy.ownMusic.map { file -> (URL, String) in
+            guard let source = ownMusic(file), FileManager.default.isReadableFile(atPath: source.path) else {
+                throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: file])
+            }
+            return (source, file)
+        }
+        let item = NewProjects.Item(name: (name ?? "影片") + " 副本", project: copy, music: music)
+        let urls = try await write([item], to: directory)
+        return urls[0]
+    }
+
     func reload() async {
         guard let url else { return }
         saveTask?.cancel()
+        cancelDraft()
         saveState = .saved // Discards unsaved edits, as the user asked.
         await open(url)
     }

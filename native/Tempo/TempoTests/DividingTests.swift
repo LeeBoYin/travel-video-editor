@@ -82,6 +82,30 @@ final class DividingTests: XCTestCase {
         XCTAssertTrue(joined.notes.isEmpty)
     }
 
+    @MainActor func testMatchingNamesSizesAndTimesInUnconfirmedFoldersRemainSeparate() throws {
+        // Two cards from different cameras, both labelled DCIM, without bookmarks on this Mac.
+        var first = try film(1, folder: .init(name: "DCIM"))
+        var second = try film(1, folder: .init(name: "DCIM"))
+        first.sources[0].info = .init(camera: "A")
+        second.sources[0].info = .init(camera: "B")
+        first.segments[0].note = "one"
+        second.segments[0].note = "two"
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ProjectStore(bookmarks: Bookmarks(defaults: defaults))
+        let places = store.places(of: second, in: first)
+        XCTAssertTrue(places.isEmpty)
+        let joined = JoinedProject(first, second, names: ("a", "b"), places: places)
+        let project = joined.project
+        try project.validate()
+        XCTAssertEqual(project.folders.count, 2)
+        XCTAssertEqual(project.sources.count, 6)
+        XCTAssertEqual(project.shots.map(\.source?.id), (first.shots + second.shots).map(\.source?.id))
+        XCTAssertEqual(Set(project.segments.compactMap(\.note)), ["one", "two"])
+        XCTAssertTrue(joined.notes.isEmpty)
+    }
+
     func testTwoReviewsOfTheSameFootage() throws {
         // Two folders on this Mac that are the same place, reviewed on their own.
         var first = try film(1), second = try film(1)

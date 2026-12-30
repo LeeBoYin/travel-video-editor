@@ -1,4 +1,5 @@
 import CoreMedia
+import Observation
 import XCTest
 @testable import Tempo
 
@@ -121,6 +122,83 @@ final class ProjectTests: XCTestCase {
     }
 
     // MARK: Disk
+
+    @MainActor
+    func testOpeningSavedProjectNotifiesInitialWorkspaceObserver() async throws {
+        let (store, _, defaults) = try makeStore()
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        try await ProjectDisk(package: package, support: support).create(sample())
+        let changed = XCTestExpectation(description: "Reevaluate workspace visibility")
+        let visible = withObservationTracking {
+            store.isReady && !store.project.sources.isEmpty
+        } onChange: {
+            changed.fulfill()
+        }
+        XCTAssertFalse(visible)
+        await store.open(package)
+        XCTAssertTrue(store.isReady && !store.project.sources.isEmpty)
+        await fulfillment(of: [changed], timeout: 1)
+    }
+
+    func testFirstSaveDoesNotLeaveAPlaceholderOrReplaceAnExistingPackage() async throws {
+        let original = try sample()
+        let disk = ProjectDisk(package: package, support: support)
+        try await disk.create(original)
+        XCTAssertEqual(try Project(data: Data(contentsOf: file)), original)
+        do {
+            try await disk.create(Project())
+            XCTFail("An existing project must not be replaced")
+        } catch { XCTAssertEqual(try Project(data: Data(contentsOf: file)), original) }
+    }
+
+    @MainActor
+    func testConflictingSaveBlocksOpenAndCreateAndAllowsRecoveryCopy() async throws {
+        let (store, undo, defaults) = try makeStore()
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        let other = root.appending(path: "other.tempo")
+        let fresh = root.appending(path: "new.tempo")
+        try await ProjectDisk(package: other, support: support).create(Project())
+        await store.create(at: package)
+        XCTAssertTrue(store.isReady)
+        let session = store.session
+        undo.beginUndoGrouping()
+        store.edit("改名") { $0.chapters[0].title = "山頂" }
+        undo.endUndoGrouping()
+        let external = try Project().encoded()
+        try external.write(to: file)
+        await store.open(other)
+        guard case .failed = store.saveState else { return XCTFail("Expected a save conflict") }
+        XCTAssertNotNil(store.problem)
+        await store.create(at: fresh)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fresh.path))
+        XCTAssertEqual(store.session, session)
+        XCTAssertEqual(store.project.chapters.first?.title, "山頂")
+        XCTAssertTrue(undo.canUndo)
+        let copy = try await store.saveCopy(in: root)
+        let saved = try Project(data: Data(contentsOf: copy.appending(path: ProjectDisk.fileName)))
+        XCTAssertEqual(saved.chapters.first?.title, "山頂")
+        XCTAssertNotEqual(saved.id, store.project.id)
+        XCTAssertEqual(try Data(contentsOf: file), external)
+        guard case .failed = store.saveState else { return XCTFail("Copy must not dismiss conflict") }
+        await store.reload()
+        XCTAssertEqual(store.saveState, .saved)
+        XCTAssertEqual(store.project, try Project(data: external))
+    }
+
+
+    @MainActor
+    func testUnavailableBundledSongIsNotResolved() async throws {
+        let (store, _, defaults) = try makeStore()
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        await store.create(at: package)
+        let track = Project.Track(name: "song", file: "song.mp3", duration: 4000)
+        XCTAssertNil(store.url(of: track))
+        let music = package.appending(path: "Music")
+        try FileManager.default.createDirectory(at: music, withIntermediateDirectories: false)
+        let song = music.appending(path: "song.mp3")
+        try Data([1]).write(to: song)
+        XCTAssertEqual(store.url(of: track), song)
+    }
 
     func testSaveKeepsPreviousVersionAndAtMostFiveSnapshots() async throws {
         var project = try sample()

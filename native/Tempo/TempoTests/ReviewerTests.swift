@@ -54,6 +54,39 @@ final class ReviewerTests: XCTestCase {
         store.catalog.shots.compactMap { store.catalog.clip(ofCard: $0.card)?.number }
     }
 
+    /// Model and keyboard flow only. No decoder, background analysis or rendering.
+    func testReviewBaselineWithOfflineMedia() async throws {
+        var project = Project.withTestFolder
+        let span = MediaRange(CMTimeRange(start: .zero, duration: CMTime(value: 10, timescale: 1)))
+        for index in 0..<300 {
+            let source = Project.Source(location: .init(folder: testFolder.id, path: "\(index).mov"),
+                                        playable: [span], captured: Date(timeIntervalSince1970: 1e9 + Double(index)))
+            project.sources.append(source)
+            project.segments.append(.init(source: source.id))
+        }
+        let package = root.appending(path: "film.tempo")
+        try await ProjectDisk(package: package, support: root.appending(path: "support")).create(project)
+        let (store, reviewer) = try await reopen()
+        XCTAssertEqual(focused(reviewer), "001")
+        var samples: [Duration] = []
+        for index in 0..<30 {
+            let start = ContinuousClock.now
+            reviewer.review(index.isMultiple(of: 2) ? .keep : .maybe)
+            samples.append(start.duration(to: .now))
+        }
+        print("Review 30 of 300 offline clips, P95: \(samples.sorted()[28])")
+        XCTAssertEqual(focused(reviewer), "031")
+        XCTAssertEqual(board(store).count, 15)
+        undo.undo()
+        XCTAssertEqual(focused(reviewer), "030")
+        undo.redo()
+        let edited = store.project
+        await store.open(package)
+        XCTAssertEqual(store.saveState, .saved)
+        XCTAssertEqual(store.project, edited)
+        XCTAssertEqual(store.catalog.reviewed, 30)
+    }
+
     func testVeryShortVideosWaitAsideUntilWanted() async throws {
         for (index, ticks) in [Int64(30), 60, 45].enumerated() {
             try await writeTestClip(to: folder.appending(path: "s\(index).mov"), sampleTicks: Array(0..<ticks), endTick: ticks,

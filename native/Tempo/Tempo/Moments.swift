@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreMedia
 import Foundation
 
 /// Something the user remembers, as signs that can be checked in the recordings and in the picture.
@@ -56,6 +57,12 @@ struct Found: Identifiable, Equatable {
     let source: UUID
     var score: Double
     var reasons: [String]
+    /// Similarity compares whole files. A moment belongs only to the part that matched.
+    var wholeSource = false
+
+    func matches(_ clip: Catalog.Clip) -> Bool {
+        wholeSource ? source == clip.segment.source : id == clip.id
+    }
 }
 
 /// Narrows the footage with the recordings and the time of day, then looks at the pictures that are left.
@@ -133,7 +140,7 @@ struct MomentSearch {
     }
 
     /// Nil when time and place rule it out.
-    private func clue(_ sign: Wish.Sign, _ shot: Shot) -> (score: Double, reason: String?)? {
+    private func clue(_ sign: Wish.Sign, _ shot: Shot, firstByDay: [Date: Date]) -> (score: Double, reason: String?)? {
         let place = shot.context?.place, day = day(shot), seconds = shot.time?.timeIntervalSince1970
         func sun(_ later: Double = 0) -> Double? {
             guard let time = shot.time, let place else { return nil }
@@ -149,7 +156,7 @@ struct MomentSearch {
                       place.map({ $0.distance(to: first) < 300 }) ?? true else { return nil }
                 return (1 - abs(late) / 900, late < 60 ? "活動開始前後" : "活動開始後 \(Int(late / 60)) 分鐘")
             }
-            guard days.isEmpty, let first = shots.compactMap(\.time).filter({ clock.day($0) == clock.day(shot.time!) }).min() else { return nil }
+            guard let time = shot.time, let first = firstByDay[clock.dayStart(time)] else { return nil }
             let late = seconds - first.timeIntervalSince1970
             return late < 1800 ? (1 - late / 1800, "當天最早的影片") : nil
         case .morning:
@@ -229,11 +236,19 @@ struct MomentSearch {
             var score = 0.0
         }
         let signs = Wish.Sign.allCases.filter(wish.signs.contains)
+        // Use the trip's 04:00 day boundary. A single pass also works for unsorted imports.
+        var firstByDay: [Date: Date] = [:]
+        if days.isEmpty, signs.contains(.start) {
+            for time in shots.lazy.compactMap(\.time) {
+                let day = clock.dayStart(time)
+                firstByDay[day] = min(firstByDay[day] ?? time, time)
+            }
+        }
         var left = shots.compactMap { shot -> Candidate? in
             let written = likeness(wish.words, shot.text)
             var candidate = Candidate(shot: shot, base: written, reasons: written >= 0.5 ? ["標題或註記相符"] : [])
             for sign in signs {
-                guard let clue = clue(sign, shot) else { return nil }
+                guard let clue = clue(sign, shot, firstByDay: firstByDay) else { return nil }
                 candidate.base += clue.score
                 if let reason = clue.reason { candidate.reasons.append(reason) }
             }
@@ -323,21 +338,22 @@ struct MomentSearch {
 /// Measures and asks about pictures, and remembers the answers while the project is open.
 actor Sights {
     typealias Picture = @Sendable (UUID, CGFloat) async throws -> CGImage
-    private var views: [UUID: Looking.View] = [:]
-    private var sights: [UUID: Sight] = [:]
+    // A split keeps the original ID on the first part, but changes its sample frame.
+    private var views: [UUID: (CMTimeRange, Looking.View)] = [:]
+    private var sights: [UUID: (CMTimeRange, Sight)] = [:]
 
-    func view(_ id: UUID, _ picture: Picture) async -> Looking.View? {
-        if let view = views[id] { return view }
+    func view(_ id: UUID, range: CMTimeRange, _ picture: Picture) async -> Looking.View? {
+        if let (cached, view) = views[id], cached == range { return view }
         guard let image = try? await picture(id, 640) else { return nil }
         let view = await Task.detached(priority: .userInitiated) { Looking.view(image) }.value
-        views[id] = view
+        views[id] = (range, view)
         return view
     }
 
-    func sight(_ id: UUID, _ picture: Picture) async -> Sight? {
-        if let sight = sights[id] { return sight }
+    func sight(_ id: UUID, range: CMTimeRange, _ picture: Picture) async -> Sight? {
+        if let (cached, sight) = sights[id], cached == range { return sight }
         guard let image = try? await picture(id, 512), let sight = try? await LocalModel.check(image) else { return nil }
-        sights[id] = sight
+        sights[id] = (range, sight)
         return sight
     }
 }
